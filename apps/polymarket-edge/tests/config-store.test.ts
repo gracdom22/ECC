@@ -63,7 +63,7 @@ describe('MemoryStore', () => {
     await s.recordApiCall({ provider: 'odds_api', endpoint: 'basketball_nba', status: 200, cost: 1, remaining: 499, used: 1 });
     await s.recordApiCall({ provider: 'odds_api', endpoint: 'soccer_epl', status: 500, cost: 1, remaining: null, used: null });
     expect(await s.oddsCreditsUsedSince('2000-01-01T00:00:00Z')).toBe(2);
-    expect(await s.lastOddsRemaining()).toBe(499);
+    expect(await s.lastOddsQuota()).toEqual({ remaining: 499, at: expect.any(String) });
     expect(await s.lastOddsFetch('basketball_nba')).not.toBeNull();
     expect(await s.lastOddsFetch('soccer_italy_serie_a')).toBeNull();
   });

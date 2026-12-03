@@ -1,0 +1,83 @@
+import type { AppConfig } from '../config.js';
+import type { Print } from '../engine/maker.js';
+import { buildRiskState, type RiskState, type TradeLike } from '../engine/risk.js';
+import type { Settlement } from '../engine/settle.js';
+import type { Logger } from '../logger.js';
+import type { GameMatch } from '../matching/match.js';
+import type { StrategyId, StrategyStore, StrategyTradeRecord, Venue } from '../store/strategyTypes.js';
+import type { OrderBook } from '../types.js';
+
+export const STRATEGIES: readonly StrategyId[] = ['pm_maker', 'kalshi_taker', 'kalshi_maker'];
+
+export interface VenueApi {
+  venue: Venue;
+  fetchBook(tokenId: string): Promise<OrderBook>;
+  /** Public prints on `tokenId` newer than `sinceTs` (epoch seconds). */
+  fetchPrints(feedKey: string, tokenId: string, sinceTs: number): Promise<Print[]>;
+  settle(trade: Pick<StrategyTradeRecord, 'marketId' | 'tokenId' | 'outcomeIndex' | 'shares' | 'cost'>): Promise<Settlement | null>;
+}
+
+export interface StrategyCounters {
+  signals: number;
+  trades: number;
+  ordersPlaced: number;
+  ordersFilled: number;
+  ordersCancelled: number;
+  settled: number;
+  clvRecorded: number;
+}
+
+export const emptyCounters = (): StrategyCounters => ({ signals: 0, trades: 0, ordersPlaced: 0, ordersFilled: 0, ordersCancelled: 0, settled: 0, clvRecorded: 0 });
+
+export interface StrategyContext {
+  config: AppConfig;
+  store: StrategyStore;
+  logger: Logger;
+  now: () => Date;
+  counters: StrategyCounters;
+  /** When the sharp line for a sport was last refreshed. */
+  lastOddsFetch(sportKey: string): Promise<string | null>;
+}
+
+export interface MatchedGame {
+  match: GameMatch;
+  snapshotId: string;
+}
+
+export function isEnabled(config: AppConfig, s: StrategyId): boolean {
+  return s === 'pm_maker' ? config.strategies.pmMaker : s === 'kalshi_taker' ? config.strategies.kalshiTaker : config.strategies.kalshiMaker;
+}
+
+export const round2 = (x: number) => Math.round(x * 100) / 100;
+
+/** Venues that bill fees per order round the total up (Kalshi: to the cent). */
+export function roundFeeUp(fees: number, step: number | undefined): number {
+  if (!step || fees <= 0) return fees;
+  return Math.ceil(fees / step - 1e-9) * step;
+}
+
+/**
+ * Risk state on a strategy's own bankroll. Resting orders count as open exposure and their
+ * notional is held back from cash, so the same circuit breakers apply as for filled bets.
+ */
+export async function strategyRisk(ctx: StrategyContext, strategy: StrategyId): Promise<RiskState> {
+  const [cash, trades, orders] = await Promise.all([
+    ctx.store.getStrategyCash(strategy),
+    ctx.store.listStrategyTrades({ strategy }),
+    strategy.endsWith('_maker') ? ctx.store.listMakerOrders({ status: 'open', strategy }) : Promise.resolve([]),
+  ]);
+  const resting: TradeLike[] = orders.map((o) => ({
+    eventId: o.eventId,
+    cost: o.sizeShares * (o.limitPrice + o.feePerShare),
+    status: 'open',
+    createdAt: o.placedAt,
+    settledAt: null,
+    pnl: null,
+  }));
+  const reserved = resting.reduce((s, t) => s + t.cost, 0);
+  return buildRiskState(cash - reserved, [...trades, ...resting], ctx.config.strategies.startingBankroll, ctx.now());
+}
+
+export function topOfBook(book: OrderBook): { bestBid: number | null; bestAsk: number | null } {
+  return { bestBid: book.bids[0]?.price ?? null, bestAsk: book.asks[0]?.price ?? null };
+}

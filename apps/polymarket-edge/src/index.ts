@@ -5,21 +5,31 @@ import { loadConfig } from './config.js';
 import { createLogger } from './logger.js';
 import { Scanner } from './scanner.js';
 import { startServer } from './server.js';
+import { StrategyRunner } from './strategies/runner.js';
 import { MemoryStore } from './store/memory.js';
+import { MemoryStrategyStore } from './store/memoryStrategies.js';
+import type { StrategyStore } from './store/strategyTypes.js';
 import { SupabaseStore } from './store/supabase.js';
+import { SupabaseStrategyStore } from './store/supabaseStrategies.js';
 import type { Store } from './store/types.js';
+import { kalshiVenue, polymarketVenue } from './venues.js';
 
 async function main(): Promise<void> {
   const logger = createLogger(process.env.LOG_LEVEL === 'debug' ? 'debug' : 'info');
   const config = loadConfig();
   const once = process.argv.includes('--once');
+  const now = () => new Date();
 
   let store: Store;
+  let strategyStore: StrategyStore;
   if (config.supabase.secretKey) {
     store = new SupabaseStore(config.supabase.url, config.supabase.secretKey);
+    strategyStore = new SupabaseStrategyStore(config.supabase.url, config.supabase.secretKey);
   } else {
     logger.warn('SUPABASE_SECRET_KEY not set: using in-memory store (data is lost on restart)');
-    store = new MemoryStore();
+    const memory = new MemoryStore();
+    store = memory;
+    strategyStore = new MemoryStrategyStore(memory, now);
   }
   if (!config.odds.apiKey) logger.warn('ODDS_API_KEY not set: scanner runs Polymarket-only and will not create signals');
 
@@ -27,10 +37,19 @@ async function main(): Promise<void> {
     leagues: config.leagues.map((l) => l.key),
     persistence: store.kind,
     paperTradingEnabled: config.strategy.paperTradingEnabled,
+    strategies: config.strategies,
     scanIntervalMin: config.scanIntervalMin,
   });
 
-  const scanner = new Scanner({ config, store, logger, api: { fetchSeriesEvents, fetchBook, fetchSharpOdds, fetchMarket } });
+  const strategies = new StrategyRunner({
+    config,
+    store: strategyStore,
+    logger,
+    now,
+    lastOddsFetch: (sport) => store.lastOddsFetch(sport),
+    venues: { polymarket: polymarketVenue(), kalshi: kalshiVenue({ now, lookaheadHours: config.polyLookaheadHours }) },
+  });
+  const scanner = new Scanner({ config, store, logger, api: { fetchSeriesEvents, fetchBook, fetchSharpOdds, fetchMarket }, strategies });
   await scanner.init();
 
   if (once) {
@@ -39,7 +58,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  const server = startServer(config, store, scanner, logger);
+  const server = startServer(config, store, scanner, logger, strategyStore);
   let running = false;
   const tick = async () => {
     if (running) return;

@@ -24,8 +24,11 @@ const EnvSchema = z.object({
   ODDS_BOOKMAKER: z.string().default('pinnacle'),
   ODDS_LOOKAHEAD_HOURS: num(24, 1, 168),
   ODDS_REFRESH_HOURS: num(6, 0.25, 168),
-  ODDS_MONTHLY_BUDGET: num(450, 0, 5_000_000),
-  ODDS_RESERVE: num(10, 0, 1_000_000),
+  ODDS_MONTHLY_BUDGET: num(500, 0, 5_000_000),
+  ODDS_RESERVE: num(5, 0, 1_000_000),
+  ODDS_BURST_DAYS: num(2, 0, 31),
+  ODDS_MIN_REFRESH_HOURS: num(2, 0.25, 168),
+  CLOSING_WINDOW_MIN: num(20, 0, 240),
   DEVIG_METHOD: z.enum(['multiplicative', 'power', 'shin']).default('power'),
   MATCH_TIME_TOLERANCE_MIN: num(180, 5, 1440),
 
@@ -48,6 +51,12 @@ const EnvSchema = z.object({
   MAX_DRAWDOWN_PCT: num(0.3, 0, 1),
   MAX_TRADES_PER_DAY: num(20, 0, 10_000),
 
+  STRATEGY_PM_MAKER_ENABLED: bool,
+  STRATEGY_KALSHI_TAKER_ENABLED: bool,
+  STRATEGY_KALSHI_MAKER_ENABLED: bool,
+  STRATEGY_BANKROLL_START: num(1000, 1, 1_000_000),
+  MAKER_MAX_BELOW_BID: num(0.02, 0, 1),
+
   DASHBOARD_PASSWORD: optionalSecret,
 });
 
@@ -64,11 +73,23 @@ export interface AppConfig {
     refreshHours: number;
     monthlyBudget: number;
     reserve: number;
+    burstDays: number;
+    minRefreshHours: number;
+    /** Minutes before kickoff in which one extra fetch is made for games with an open bet. */
+    closingWindowMin: number;
   };
   matchTimeToleranceMin: number;
   supabase: { url: string; secretKey?: string };
   strategy: StrategyConfig;
   risk: RiskLimits;
+  /** Extra strategies, each on its own virtual bankroll. The original taker is not affected by these. */
+  strategies: {
+    pmMaker: boolean;
+    kalshiTaker: boolean;
+    kalshiMaker: boolean;
+    startingBankroll: number;
+    makerMaxBelowBid: number;
+  };
   dashboardPassword?: string;
 }
 
@@ -92,6 +113,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       refreshHours: e.ODDS_REFRESH_HOURS,
       monthlyBudget: e.ODDS_MONTHLY_BUDGET,
       reserve: e.ODDS_RESERVE,
+      burstDays: e.ODDS_BURST_DAYS,
+      minRefreshHours: e.ODDS_MIN_REFRESH_HOURS,
+      closingWindowMin: e.CLOSING_WINDOW_MIN,
     },
     matchTimeToleranceMin: e.MATCH_TIME_TOLERANCE_MIN,
     supabase: { url: e.SUPABASE_URL, secretKey: e.SUPABASE_SECRET_KEY },
@@ -116,6 +140,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       maxDailyLossPct: e.MAX_DAILY_LOSS_PCT,
       maxDrawdownPct: e.MAX_DRAWDOWN_PCT,
       maxTradesPerDay: e.MAX_TRADES_PER_DAY,
+    },
+    strategies: {
+      pmMaker: e.STRATEGY_PM_MAKER_ENABLED ?? false,
+      kalshiTaker: e.STRATEGY_KALSHI_TAKER_ENABLED ?? false,
+      kalshiMaker: e.STRATEGY_KALSHI_MAKER_ENABLED ?? false,
+      startingBankroll: e.STRATEGY_BANKROLL_START,
+      makerMaxBelowBid: e.MAKER_MAX_BELOW_BID,
     },
     dashboardPassword: e.DASHBOARD_PASSWORD,
   };

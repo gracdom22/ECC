@@ -25,6 +25,16 @@ export interface PmToken {
   gammaAsk: number | null;
   fees: FeeSchedule;
   acceptingOrders: boolean;
+  /** Price increment for resting orders (default 0.01). */
+  tickSize?: number;
+  /** Fee charged when a resting order is filled (default none). */
+  makerFees?: FeeSchedule;
+  /** Smallest order the venue accepts, in shares/contracts. */
+  minOrderSize?: number;
+  /** Share quantity increment (Kalshi contracts are whole units). */
+  sizeStep?: number;
+  /** Venue rounds each order's total fee up to this amount (Kalshi: one cent). */
+  feeRoundingUsd?: number;
 }
 
 export interface PmMarket {

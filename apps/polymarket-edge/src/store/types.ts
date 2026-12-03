@@ -26,6 +26,10 @@ export interface TradeRecord extends NewTrade {
   payout: number | null;
   pnl: number | null;
   resolutionPrice: number | null;
+  /** Closing line value, filled in after kickoff. Never read by the taker's own logic. */
+  closingFairProb?: number | null;
+  clv?: number | null;
+  closingEv?: number | null;
 }
 
 export interface NewOddsSnapshot {
@@ -93,5 +97,6 @@ export interface Store {
   recordApiCall(c: ApiCall): Promise<void>;
   oddsCreditsUsedSince(iso: string): Promise<number>;
   lastOddsFetch(sportKey: string): Promise<string | null>;
-  lastOddsRemaining(): Promise<number | null>;
+  /** Last `x-requests-remaining` reported by The Odds API and when it was seen. */
+  lastOddsQuota(): Promise<{ remaining: number; at: string } | null>;
 }

@@ -1,0 +1,98 @@
+import { applyOpen, checkRisk } from '../engine/risk.js';
+import { SCREEN_EV, selectionLabel } from '../engine/screen.js';
+import { fairBookFor, gateQuote, planTrade, quoteFromBook, tokenFairProb, type Quote } from '../engine/signals.js';
+import { computeEdge } from '../math/edge.js';
+import type { OrderBook, PmToken } from '../types.js';
+import { isEnabled, roundFeeUp, round2, strategyRisk, type MatchedGame, type StrategyContext, type VenueApi } from './common.js';
+
+/**
+ * Same rules as the original Polymarket taker (gates, Kelly, circuit breakers), applied to another
+ * venue's book and booked on the strategy's own bankroll.
+ */
+export async function runTaker(ctx: StrategyContext, venue: VenueApi, strategy: 'kalshi_taker', games: readonly MatchedGame[]): Promise<void> {
+  if (!isEnabled(ctx.config, strategy)) return;
+  const { config, store, logger } = ctx;
+  let risk = await strategyRisk(ctx, strategy);
+  for (const { match, snapshotId } of games) {
+    const fair = fairBookFor(match, config.strategy.devigMethod);
+    if (!fair) continue;
+    const quotes: Array<{ token: PmToken; fairProb: number; quote: Quote; book: OrderBook }> = [];
+    for (const token of match.game.tokens) {
+      const fairProb = tokenFairProb(match, token, fair);
+      if (fairProb === null || fairProb <= 0 || fairProb >= 1 || token.gammaAsk === null) continue;
+      if (computeEdge(fairProb, token.gammaAsk, token.fees).ev < SCREEN_EV) continue;
+      const book = await venue.fetchBook(token.tokenId);
+      const quote = quoteFromBook(fairProb, token, book);
+      if (quote && quote.edge.ev > 0) quotes.push({ token, fairProb, quote, book });
+    }
+    quotes.sort((a, b) => b.quote.edge.ev - a.quote.edge.ev);
+
+    for (const { token, fairProb, quote, book } of quotes) {
+      const game = match.game;
+      const selection = selectionLabel(game, token);
+      const gate = gateQuote(quote, token, { now: ctx.now(), gameStart: game.startTime, bookmakerLastUpdate: match.odds.bookmakerLastUpdate }, config.strategy);
+      const decision = checkRisk(risk, game.eventId, config.risk);
+      const plan = gate ? null : planTrade(fairProb, quote, token, book, risk.equity, decision, config.strategy);
+      const status = gate?.status ?? plan!.status;
+      const reason = gate?.reason ?? (plan && plan.status !== 'traded' ? plan.reason : null);
+      const signalId = await store.insertStrategySignal({
+        strategy,
+        venue: venue.venue,
+        eventId: game.eventId,
+        marketId: token.marketId,
+        tokenId: token.tokenId,
+        question: token.question,
+        selection,
+        oddsSnapshotId: snapshotId,
+        fairProb,
+        price: quote.bestAsk,
+        bestBid: quote.bestBid,
+        bestAsk: quote.bestAsk,
+        feePerShare: quote.edge.fee,
+        cost: quote.edge.cost,
+        ev: quote.edge.ev,
+        fullKelly: plan?.fullKelly ?? 0,
+        suggestedStake: plan?.stake ?? 0,
+        status,
+        reason,
+      });
+      if (signalId === null) continue;
+      ctx.counters.signals++;
+      if (plan?.status !== 'traded') continue;
+
+      const shares = token.sizeStep && token.sizeStep >= 1 ? Math.floor(plan.fill.shares) : Math.floor(plan.fill.shares * 1e4) / 1e4;
+      if (shares <= 0) continue;
+      const scale = shares / plan.fill.shares;
+      const fees = roundFeeUp(plan.fill.fees * scale, token.feeRoundingUsd);
+      const cost = round2(plan.fill.avgPrice * shares + fees);
+      const trade = await store.openStrategyTrade({
+        strategy,
+        venue: venue.venue,
+        signalId,
+        makerOrderId: null,
+        eventId: game.eventId,
+        eventTitle: game.title,
+        league: game.league,
+        startTime: game.startTime,
+        marketId: token.marketId,
+        tokenId: token.tokenId,
+        question: token.question,
+        selection,
+        outcomeIndex: token.outcomeIndex,
+        shares,
+        avgPrice: plan.fill.avgPrice,
+        fees,
+        cost,
+        fairProb,
+        evAtEntry: (fairProb * shares) / cost - 1,
+        oddsEventId: match.odds.id,
+        sportKey: match.odds.sportKey,
+        fairKey: token.selection.kind === 'draw' ? 'Draw' : match.teamMap[token.selection.teamIndex]!,
+        fairNegate: token.negate,
+      });
+      risk = applyOpen(risk, game.eventId, trade.cost);
+      ctx.counters.trades++;
+      logger.info('paper trade opened', { strategy, tradeId: trade.id, game: game.title, selection, cost: trade.cost });
+    }
+  }
+}

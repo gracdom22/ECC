@@ -24,6 +24,14 @@ export function marketFees(m: GammaMarket): FeeSchedule {
   return FALLBACK_FEES;
 }
 
+/** Resting orders pay nothing when the schedule is taker-only; otherwise assume the taker schedule applies (conservative). */
+export function makerFees(m: GammaMarket): FeeSchedule {
+  if (!m.feesEnabled || m.feeSchedule?.takerOnly === true) return NO_FEES;
+  return marketFees(m);
+}
+
+const positive = (v: number | null | undefined, fallback: number) => (v != null && Number.isFinite(v) && v > 0 ? v : fallback);
+
 /** Ask for outcome i from Gamma's top-of-book on outcome 0 (complementary on the other side). */
 export function gammaAsk(m: GammaMarket, outcomeIndex: number): number | null {
   const v = outcomeIndex === 0 ? m.bestAsk : m.bestBid != null ? 1 - m.bestBid : null;
@@ -66,6 +74,10 @@ function baseToken(m: GammaMarket, pm: PmMarket, outcomeIndex: number, selection
     gammaAsk: gammaAsk(m, outcomeIndex),
     fees: marketFees(m),
     acceptingOrders: m.acceptingOrders !== false && !m.closed,
+    tickSize: positive(m.orderPriceMinTickSize, 0.01),
+    makerFees: makerFees(m),
+    minOrderSize: positive(m.orderMinSize, 5),
+    sizeStep: 0.01,
   };
 }
 
