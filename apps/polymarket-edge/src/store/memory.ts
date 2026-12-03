@@ -13,7 +13,7 @@ interface LedgerRow {
 export class MemoryStore implements Store {
   readonly kind = 'memory' as const;
   readonly games = new Map<string, PmGame>();
-  readonly snapshots: Array<NewOddsSnapshot & { id: string }> = [];
+  readonly snapshots: Array<NewOddsSnapshot & { id: string; fetchedAt: string }> = [];
   readonly signals: SignalRecord[] = [];
   readonly trades: TradeRecord[] = [];
   readonly ledger: LedgerRow[] = [];
@@ -45,7 +45,7 @@ export class MemoryStore implements Store {
 
   async insertOddsSnapshot(s: NewOddsSnapshot): Promise<string> {
     const id = this.nextId();
-    this.snapshots.push({ ...s, id });
+    this.snapshots.push({ ...s, id, fetchedAt: this.clock().toISOString() });
     return id;
   }
 
@@ -106,8 +106,8 @@ export class MemoryStore implements Store {
     return calls.at(-1)?.createdAt ?? null;
   }
 
-  async lastOddsRemaining(): Promise<number | null> {
-    const calls = this.apiCalls.filter((c) => c.provider === 'odds_api' && c.remaining !== null);
-    return calls.at(-1)?.remaining ?? null;
+  async lastOddsQuota(): Promise<{ remaining: number; at: string } | null> {
+    const last = this.apiCalls.filter((c) => c.provider === 'odds_api' && c.remaining !== null).at(-1);
+    return last ? { remaining: last.remaining!, at: last.createdAt } : null;
   }
 }

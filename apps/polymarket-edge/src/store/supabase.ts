@@ -35,6 +35,9 @@ function toTrade(r: Row): TradeRecord {
     payout: nOrNull(r.payout),
     pnl: nOrNull(r.pnl),
     resolutionPrice: nOrNull(r.resolution_price),
+    closingFairProb: nOrNull(r.closing_fair_prob),
+    clv: nOrNull(r.clv),
+    closingEv: nOrNull(r.closing_ev),
   };
 }
 
@@ -233,11 +236,11 @@ export class SupabaseStore implements Store {
     return rows[0] ? String(rows[0].created_at) : null;
   }
 
-  async lastOddsRemaining(): Promise<number | null> {
+  async lastOddsQuota(): Promise<{ remaining: number; at: string } | null> {
     const rows = check(
-      await this.db.from('api_calls').select('remaining').eq('provider', 'odds_api').not('remaining', 'is', null).order('id', { ascending: false }).limit(1),
-      'last odds remaining',
+      await this.db.from('api_calls').select('remaining, created_at').eq('provider', 'odds_api').not('remaining', 'is', null).order('id', { ascending: false }).limit(1),
+      'last odds quota',
     );
-    return rows[0] ? nOrNull(rows[0].remaining) : null;
+    return rows[0] ? { remaining: n(rows[0].remaining), at: String(rows[0].created_at) } : null;
   }
 }
