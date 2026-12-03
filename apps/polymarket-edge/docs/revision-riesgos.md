@@ -47,7 +47,7 @@ Fuera de alcance, y bloqueado por diseño: cualquier orden real, cartera (wallet
 |---|---|---|
 | Claves privadas o frases semilla | PASA | No existen en el código ni en la configuración. |
 | Claves fuera de logs | PASA | `ODDS_API_KEY` viaja en la URL, que se censura (`[REDACTED]`) en logs y errores. El logger oculta los campos con nombres tipo secret, password o api_key. |
-| Permisos mínimos | PASA | Polymarket y The Odds API: solo lectura. Supabase: RLS activado en las 7 tablas, sin políticas, y permisos revocados a `anon` y `authenticated`. Solo el worker, con la clave secreta, puede leer y escribir. Las funciones `open_paper_trade`, `settle_paper_trade` y `ensure_bankroll` solo las puede ejecutar `service_role`. |
+| Permisos mínimos | PASA | Polymarket y The Odds API: solo lectura. Supabase: RLS activado en las 11 tablas, sin políticas, y permisos revocados a `anon` y `authenticated`. Solo el worker, con la clave secreta, puede leer y escribir. Las funciones `open_paper_trade`, `settle_paper_trade` y `ensure_bankroll` solo las puede ejecutar `service_role`. |
 | Disyuntores y límites | PASA | Kelly al 25 %. Máximo por apuesta: el 2 % de la banca y 25 $. Exposición abierta máxima: 25 %. Pérdida diaria máxima: 5 %. Caída máxima desde el pico: 30 %. Como mucho 20 apuestas al día y una por partido (también lo impone un índice único en la base de datos). Interruptor `PAPER_TRADING_ENABLED=false` para registrar señales sin operar. |
 | Panel web | PASA | Solo lectura (GET). El texto externo se escapa (XSS) y la cabecera CSP es estricta. Contraseña opcional con `DASHBOARD_PASSWORD`. |
 
@@ -67,9 +67,19 @@ Fuera de alcance, y bloqueado por diseño: cualquier orden real, cartera (wallet
 | Aislamiento de cartera | PASA (no aplica) | No hay cartera. |
 | Registro de decisiones | PASA | Se guardan todas las señales con EV positivo y su estado (`traded`, `below_threshold`, `risk_blocked`, etc.), además de cada llamada a The Odds API (`api_calls`). |
 
+### Estrategias añadidas en diciembre de 2026 (creador simulado y Kalshi)
+
+| Punto | Resultado | Detalle |
+|---|---|---|
+| Aislamiento de la estrategia original | PASA | Las estrategias nuevas usan sus propias tablas (`strategy_*`, `maker_orders`) y su propia banca. En la base de datos, la original solo gana columnas nuevas de CLV. Una prueba automática compara la original, con y sin las estrategias nuevas activas, y exige que sea idéntica byte a byte. |
+| Kalshi | AVISO | Solo se usa la API pública de datos de mercado: sin cuenta, sin clave, sin órdenes. Kalshi está regulado en EE. UU. (CFTC); habría que confirmar si un residente en España puede usarlo. Aquí solo sirve como segunda fuente de precios para la simulación. |
+| Comisiones de Kalshi | AVISO | Se usa la fórmula publicada (tomador 0,07 × C × P × (1 − P), creador 0,0175 × C × P × (1 − P) en las series que la cobran), con el multiplicador de cada serie leído de la API y redondeando el total al céntimo hacia arriba. Si Kalshi cambia la tabla, hay que revisar `src/kalshi/parse.ts`. |
+| Llenado de órdenes límite simuladas | AVISO | Se da por llenada solo con operaciones públicas posteriores a la orden, a nuestro precio o mejor, y como mucho por su tamaño. Es conservador en tamaño, pero optimista en la cola: no sabemos cuántas órdenes había delante de la nuestra al mismo precio. El resultado del creador es una cota superior. |
+| Presupuesto de The Odds API | PASA | Nunca se supera el presupuesto mensual (500 − 5 de reserva), y el bucle para cuando la API dice que quedan 5 créditos. Las consultas de cierre tienen prioridad, pero salen de ese mismo presupuesto. |
+
 ## 3. Acciones bloqueadas
 
-- Enviar órdenes reales a Polymarket, firmar transacciones o pedir o guardar claves de cartera.
+- Enviar órdenes reales a Polymarket o a Kalshi, abrir cuentas en ellos, firmar transacciones o pedir o guardar claves de cartera o de API de trading.
 - Usar el panel como recomendación de apuesta con dinero real.
 
 ## 4. Mitigaciones requeridas antes de una futura fase con dinero real
