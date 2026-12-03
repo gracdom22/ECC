@@ -1,8 +1,11 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import type { AppConfig } from './config.js';
+import { summarizeStrategy, toBetRows, type BetLike, type StrategySummary } from './dashboard.js';
 import type { Logger } from './logger.js';
-import type { Scanner } from './scanner.js';
+import type { OddsBudgetReport, Scanner } from './scanner.js';
+import { isEnabled, STRATEGIES } from './strategies/common.js';
+import type { AnyStrategyId, MakerOrderRecord, StrategyStore } from './store/strategyTypes.js';
 import type { SignalRecord, Store, TradeRecord } from './store/types.js';
 
 export function escapeHtml(s: unknown): string {
@@ -25,13 +28,45 @@ export interface DashboardState {
   settledTrades: TradeRecord[];
   signals: SignalRecord[];
   lastCycle: Scanner['lastReport'];
+  /** Original taker first, then each extra strategy on its own virtual bankroll. */
+  strategies: StrategySummary[];
+  /** Every strategy's bets with their closing line value, newest first. */
+  bets: BetLike[];
+  makerOrders: MakerOrderRecord[];
+  budget: (OddsBudgetReport & { monthlyBudget: number; reserve: number }) | null;
 }
 
-export async function buildState(store: Store, scanner: Scanner, config: AppConfig): Promise<DashboardState> {
+const legacyBet = (t: TradeRecord): BetLike => ({ ...t, strategy: 'pm_taker' });
+
+export async function buildState(store: Store, scanner: Scanner, config: AppConfig, strategyStore?: StrategyStore): Promise<DashboardState> {
   const [cash, trades, signals] = await Promise.all([store.getCash(), store.listTrades({ limit: 500 }), store.recentSignals(50)]);
   const openTrades = trades.filter((t) => t.status === 'open');
   const settledTrades = trades.filter((t) => t.status === 'settled');
   const openExposure = openTrades.reduce((s, t) => s + t.cost, 0);
+  const legacyBets = trades.map(legacyBet);
+  const summaries = [
+    summarizeStrategy({ strategy: 'pm_taker', enabled: config.strategy.paperTradingEnabled, startingBankroll: config.risk.startingBankroll, cash, bets: legacyBets, restingOrders: [] }),
+  ];
+  let extBets: BetLike[] = [];
+  let makerOrders: MakerOrderRecord[] = [];
+  if (strategyStore) {
+    const [extTrades, orders] = await Promise.all([strategyStore.listStrategyTrades(), strategyStore.listMakerOrders({ status: 'open' })]);
+    extBets = extTrades;
+    makerOrders = orders;
+    for (const strategy of STRATEGIES) {
+      summaries.push(
+        summarizeStrategy({
+          strategy,
+          enabled: isEnabled(config, strategy),
+          startingBankroll: config.strategies.startingBankroll,
+          cash: await strategyStore.getStrategyCash(strategy),
+          bets: extTrades.filter((t) => t.strategy === strategy),
+          restingOrders: orders.filter((o) => o.strategy === strategy),
+        }),
+      );
+    }
+  }
+  const b = scanner.lastReport?.oddsBudget ?? null;
   return {
     generatedAt: new Date().toISOString(),
     paperOnly: true,
@@ -45,6 +80,10 @@ export async function buildState(store: Store, scanner: Scanner, config: AppConf
     settledTrades: settledTrades.slice(0, 50),
     signals,
     lastCycle: scanner.lastReport,
+    strategies: summaries,
+    bets: toBetRows(legacyBets, extBets, 100),
+    makerOrders,
+    budget: b ? { ...b, monthlyBudget: config.odds.monthlyBudget, reserve: config.odds.reserve } : null,
   };
 }
 
@@ -52,17 +91,56 @@ const ODDS_MODE_ES: Record<string, string> = {
   enabled: 'activas',
   missing_key: 'SIN CLAVE (solo Polymarket, no se generan señales)',
   invalid_key: 'CLAVE RECHAZADA por The Odds API',
-  budget_exhausted: 'presupuesto mensual agotado (se reanuda solo)',
+  budget_exhausted: 'presupuesto mensual agotado (se reanuda el día 1 del mes)',
+  budget_paced: 'en pausa por ritmo de gasto: se reparten los créditos por el mes y se reanuda sola en unas horas',
 };
 
-function tradeRows(trades: TradeRecord[], settled: boolean): string {
-  if (trades.length === 0) return `<tr><td colspan="7">Ninguna todavía</td></tr>`;
-  return trades
+const STRATEGY_ES: Record<AnyStrategyId, string> = {
+  pm_taker: 'Polymarket tomador (original)',
+  pm_maker: 'Polymarket creador (órdenes límite)',
+  kalshi_taker: 'Kalshi tomador',
+  kalshi_maker: 'Kalshi creador (órdenes límite)',
+};
+
+const signedPct = (x: number | null | undefined) => (x == null ? '-' : `${x >= 0 ? '+' : ''}${(x * 100).toFixed(2)}%`);
+const when = (iso: string) => escapeHtml(iso.slice(0, 16).replace('T', ' '));
+
+const BET_HEAD =
+  '<tr><th>Fecha</th><th>Estrategia</th><th>Mercado</th><th>Selección</th><th>Precio</th><th>Coste</th><th>EV entrada</th><th>Prob. al cierre</th><th>CLV</th><th>PnL</th></tr>';
+
+function betRows(bets: BetLike[], settled: boolean): string {
+  if (bets.length === 0) return `<tr><td colspan="10">Ninguna todavía</td></tr>`;
+  return bets
     .map(
-      (t) => `<tr><td>${escapeHtml(t.createdAt.slice(0, 16).replace('T', ' '))}</td><td>${escapeHtml(t.question)}</td><td>${escapeHtml(t.selection)}</td>
-<td>${t.avgPrice.toFixed(3)}</td><td>${usd(t.cost)}</td><td>${pct(t.evAtEntry)}</td><td>${settled ? usd(t.pnl) : '-'}</td></tr>`,
+      (t) => `<tr><td>${when(t.createdAt)}</td><td>${escapeHtml(STRATEGY_ES[t.strategy])}</td><td>${escapeHtml(t.question)}</td><td>${escapeHtml(t.selection)}</td>
+<td>${t.avgPrice.toFixed(3)}</td><td>${usd(t.cost)}</td><td>${pct(t.evAtEntry)}</td><td>${t.closingFairProb == null ? '-' : pct(t.closingFairProb)}</td><td>${signedPct(t.clv)}</td><td>${settled ? usd(t.pnl) : '-'}</td></tr>`,
     )
     .join('');
+}
+
+function strategyRows(rows: StrategySummary[]): string {
+  return rows
+    .map(
+      (r) => `<tr><td>${escapeHtml(STRATEGY_ES[r.strategy])}</td><td>${r.enabled ? 'sí' : 'no'}</td><td>${usd(r.cash)}</td><td>${usd(r.openExposure)}</td><td>${usd(r.resting)}</td>
+<td>${usd(r.equity)}</td><td>${r.wins} / ${r.losses}</td><td>${usd(r.staked)}</td><td>${usd(r.pnl)}</td><td>${signedPct(r.roi)}</td><td>${signedPct(r.avgClv)} (${r.clvCount})</td></tr>`,
+    )
+    .join('');
+}
+
+function orderRows(orders: MakerOrderRecord[]): string {
+  if (orders.length === 0) return `<tr><td colspan="8">Ninguna abierta</td></tr>`;
+  return orders
+    .map(
+      (o) => `<tr><td>${when(o.placedAt)}</td><td>${escapeHtml(STRATEGY_ES[o.strategy])}</td><td>${escapeHtml(o.question)}</td><td>${escapeHtml(o.selection)}</td>
+<td>${o.limitPrice.toFixed(3)}</td><td>${o.filledShares} / ${o.sizeShares}</td><td>${pct(o.fairProb)}</td><td>${when(o.startTime)}</td></tr>`,
+    )
+    .join('');
+}
+
+function budgetLine(b: DashboardState['budget']): string {
+  if (!b) return '';
+  return `<p>Créditos The Odds API (plan gratis): ${b.usedThisMonth} de ${b.monthlyBudget} usados este mes |
+Restantes según la API: ${b.apiRemaining ?? '-'} | Disponibles ahora: ${b.available} (reserva ${b.reserve}) | Refresco cada ${b.refreshHours} h</p>`;
 }
 
 function signalRows(signals: SignalRecord[]): string {
@@ -86,6 +164,7 @@ export function renderDashboard(s: DashboardState): string {
 th,td{padding:6px 8px;border-bottom:1px solid #334155;text-align:left}th{color:#94a3b8}.warn{background:#7c2d12;padding:8px 12px;border-radius:6px}</style></head>
 <body><h1>Polymarket Edge</h1><small>Simulación (paper trading). Ningún dinero real. Ninguna orden se envía a Polymarket.</small>
 ${s.persistence === 'memory' ? '<p class="warn">Sin base de datos: falta SUPABASE_SECRET_KEY. Los datos se pierden al reiniciar.</p>' : ''}
+<h2>Estrategia original (Polymarket tomador)</h2>
 <div class="cards">
 <div class="card">Banca inicial<b>${usd(s.startingBankroll)}</b></div>
 <div class="card">Efectivo<b>${usd(s.cash)}</b></div>
@@ -98,8 +177,14 @@ ${s.persistence === 'memory' ? '<p class="warn">Sin base de datos: falta SUPABAS
 Cuotas Pinnacle: ${escapeHtml(ODDS_MODE_ES[c?.oddsMode ?? ''] ?? '-')} |
 Partidos vistos: ${c ? Object.values(c.gamesByLeague).reduce((a, b) => a + b, 0) : 0} |
 Emparejados: ${c?.matched ?? 0} | Errores: ${c?.errors.length ?? 0}</p>
-<h2>Apuestas simuladas abiertas</h2><table><tr><th>Fecha</th><th>Mercado</th><th>Selección</th><th>Precio</th><th>Coste</th><th>EV</th><th>PnL</th></tr>${tradeRows(s.openTrades, false)}</table>
-<h2>Apuestas simuladas cerradas</h2><table><tr><th>Fecha</th><th>Mercado</th><th>Selección</th><th>Precio</th><th>Coste</th><th>EV</th><th>PnL</th></tr>${tradeRows(s.settledTrades, true)}</table>
+${budgetLine(s.budget)}
+<h2>Comparativa de estrategias</h2>
+<small>Cada estrategia tiene su propia banca virtual. CLV = probabilidad justa de Pinnacle al cierre / precio pagado - 1: si es positivo de forma sostenida, la ventaja es real.</small>
+<table><tr><th>Estrategia</th><th>Activa</th><th>Efectivo</th><th>En juego</th><th>Reservado en órdenes</th><th>Patrimonio</th><th>Ganadas / perdidas</th><th>Apostado (cerradas)</th><th>PnL</th><th>Rendimiento</th><th>CLV medio (n)</th></tr>${strategyRows(s.strategies)}</table>
+<h2>Apuestas simuladas abiertas</h2><table>${BET_HEAD}${betRows(s.bets.filter((b) => b.status === 'open'), false)}</table>
+<h2>Apuestas simuladas cerradas</h2><table>${BET_HEAD}${betRows(s.bets.filter((b) => b.status === 'settled'), true)}</table>
+<h2>Órdenes límite simuladas (abiertas)</h2><small>Nunca se envían: solo se dan por llenadas si una operación pública se imprime a nuestro precio o mejor.</small>
+<table><tr><th>Colocada</th><th>Estrategia</th><th>Mercado</th><th>Selección</th><th>Límite</th><th>Llenado / tamaño</th><th>Prob. justa</th><th>Empieza</th></tr>${orderRows(s.makerOrders)}</table>
 <h2>Últimas señales +EV</h2><table><tr><th>Fecha</th><th>Mercado</th><th>Selección</th><th>Prob. justa</th><th>Ask</th><th>EV</th><th>Estado</th></tr>${signalRows(s.signals)}</table>
 </body></html>`;
 }
@@ -114,7 +199,7 @@ function authorized(req: IncomingMessage, password: string | undefined): boolean
   return given.length === expected.length && timingSafeEqual(given, expected);
 }
 
-export function startServer(config: AppConfig, store: Store, scanner: Scanner, logger: Logger): Server {
+export function startServer(config: AppConfig, store: Store, scanner: Scanner, logger: Logger, strategyStore?: StrategyStore): Server {
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     res.setHeader('x-content-type-options', 'nosniff');
@@ -133,9 +218,9 @@ export function startServer(config: AppConfig, store: Store, scanner: Scanner, l
     }
     try {
       if (url.pathname === '/api/state') {
-        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(await buildState(store, scanner, config)));
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(await buildState(store, scanner, config, strategyStore)));
       } else if (url.pathname === '/') {
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(renderDashboard(await buildState(store, scanner, config)));
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(renderDashboard(await buildState(store, scanner, config, strategyStore)));
       } else {
         res.writeHead(404).end();
       }
