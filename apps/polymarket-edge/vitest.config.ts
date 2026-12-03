@@ -7,7 +7,18 @@ export default defineConfig({
       provider: 'v8',
       include: ['src/**/*.ts'],
       // Thin network/DB adapters and the process entrypoint; exercised by the live smoke run, not unit tests.
-      exclude: ['src/index.ts', 'src/clients/gamma.ts', 'src/clients/clob.ts', 'src/clients/oddsApi.ts', 'src/store/supabase.ts'],
+      // Network and database adapters: verified against the live services, not unit-tested.
+      exclude: [
+        'src/index.ts',
+        'src/venues.ts',
+        'src/clients/gamma.ts',
+        'src/clients/clob.ts',
+        'src/clients/oddsApi.ts',
+        'src/clients/kalshi.ts',
+        'src/clients/polyTrades.ts',
+        'src/store/supabase.ts',
+        'src/store/supabaseStrategies.ts',
+      ],
       thresholds: { lines: 80, functions: 80, branches: 75, statements: 80 },
     },
   },

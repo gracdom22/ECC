@@ -34,7 +34,9 @@ export const GammaMarketSchema = z
     liquidityNum: num.nullish(),
     umaResolutionStatus: z.string().nullish(),
     feesEnabled: z.boolean().nullish(),
-    feeSchedule: z.object({ rate: z.number(), exponent: z.number() }).passthrough().nullish(),
+    feeSchedule: z.object({ rate: z.number(), exponent: z.number(), takerOnly: z.boolean().nullish() }).passthrough().nullish(),
+    orderPriceMinTickSize: num.nullish(),
+    orderMinSize: num.nullish(),
   })
   .passthrough();
 
