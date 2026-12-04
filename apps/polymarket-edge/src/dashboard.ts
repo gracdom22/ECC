@@ -1,5 +1,6 @@
 import type { AnyStrategyId, MakerOrderRecord, Venue } from './store/strategyTypes.js';
 import { STRATEGY_VENUE } from './store/strategyTypes.js';
+import type { MarketType } from './types.js';
 
 export interface BetLike {
   id: string;
@@ -14,6 +15,8 @@ export interface BetLike {
   pnl: number | null;
   closingFairProb?: number | null;
   clv?: number | null;
+  marketType?: MarketType;
+  league?: string | null;
 }
 
 type Resting = Pick<MakerOrderRecord, 'sizeShares' | 'filledShares' | 'limitPrice' | 'feePerShare'>;
@@ -78,4 +81,49 @@ export function summarizeStrategy(i: {
 /** Every strategy's bets in one list, newest first. */
 export function toBetRows(legacy: BetLike[], ext: BetLike[], limit: number): BetLike[] {
   return [...legacy, ...ext].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit);
+}
+
+export interface BreakdownRow {
+  strategy: AnyStrategyId;
+  group: string;
+  open: number;
+  settled: number;
+  wins: number;
+  staked: number;
+  pnl: number;
+  roi: number | null;
+  avgClv: number | null;
+  clvCount: number;
+}
+
+const STRATEGY_ORDER = Object.keys(STRATEGY_VENUE) as AnyStrategyId[];
+
+/** Results per strategy and market type (or league), so each new market or league can be judged on its own. */
+export function breakdown(bets: readonly BetLike[], by: 'marketType' | 'league'): BreakdownRow[] {
+  const groups = new Map<string, BetLike[]>();
+  for (const b of bets) {
+    const group = by === 'marketType' ? (b.marketType ?? 'moneyline') : (b.league ?? '?');
+    const key = `${b.strategy}\u0000${group}`;
+    groups.set(key, [...(groups.get(key) ?? []), b]);
+  }
+  const rows = [...groups.entries()].map(([key, list]): BreakdownRow => {
+    const [strategy, group] = key.split('\u0000') as [AnyStrategyId, string];
+    const settled = list.filter((b) => b.status === 'settled');
+    const withClv = list.filter((b): b is BetLike & { clv: number } => typeof b.clv === 'number');
+    const staked = settled.reduce((s, b) => s + b.cost, 0);
+    const pnl = settled.reduce((s, b) => s + (b.pnl ?? 0), 0);
+    return {
+      strategy,
+      group,
+      open: list.filter((b) => b.status === 'open').length,
+      settled: settled.length,
+      wins: settled.filter((b) => (b.pnl ?? 0) > 0).length,
+      staked,
+      pnl,
+      roi: staked > 0 ? pnl / staked : null,
+      avgClv: withClv.length > 0 ? withClv.reduce((s, b) => s + b.clv, 0) / withClv.length : null,
+      clvCount: withClv.length,
+    };
+  });
+  return rows.sort((a, b) => STRATEGY_ORDER.indexOf(a.strategy) - STRATEGY_ORDER.indexOf(b.strategy) || a.group.localeCompare(b.group));
 }

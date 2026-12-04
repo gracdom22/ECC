@@ -1,7 +1,9 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import type { AppConfig } from './config.js';
-import { summarizeStrategy, toBetRows, type BetLike, type StrategySummary } from './dashboard.js';
+import { breakdown, summarizeStrategy, toBetRows, type BetLike, type BreakdownRow, type StrategySummary } from './dashboard.js';
+import type { RefreshTier } from './budget.js';
+import { EXTRA_LEAGUES, LEAGUES } from './leagues.js';
 import type { Logger } from './logger.js';
 import type { OddsBudgetReport, Scanner } from './scanner.js';
 import { isEnabled, STRATEGIES } from './strategies/common.js';
@@ -33,17 +35,21 @@ export interface DashboardState {
   /** Every strategy's bets with their closing line value, newest first. */
   bets: BetLike[];
   makerOrders: MakerOrderRecord[];
-  budget: (OddsBudgetReport & { monthlyBudget: number; reserve: number }) | null;
+  budget: (OddsBudgetReport & { monthlyBudget: number; reserve: number; refreshTiers: RefreshTier[] }) | null;
+  /** Results per strategy and market type / league, across every bet (not just the latest 100). */
+  byMarketType: BreakdownRow[];
+  byLeague: BreakdownRow[];
 }
 
-const legacyBet = (t: TradeRecord): BetLike => ({ ...t, strategy: 'pm_taker' });
+const legacyBet = (t: TradeRecord, leagues: ReadonlyMap<string, string>): BetLike => ({ ...t, strategy: 'pm_taker', marketType: 'moneyline', league: leagues.get(t.id) ?? null });
 
 export async function buildState(store: Store, scanner: Scanner, config: AppConfig, strategyStore?: StrategyStore): Promise<DashboardState> {
   const [cash, trades, signals] = await Promise.all([store.getCash(), store.listTrades({ limit: 500 }), store.recentSignals(50)]);
   const openTrades = trades.filter((t) => t.status === 'open');
   const settledTrades = trades.filter((t) => t.status === 'settled');
   const openExposure = openTrades.reduce((s, t) => s + t.cost, 0);
-  const legacyBets = trades.map(legacyBet);
+  const leagues = strategyStore ? await strategyStore.legacyTradeLeagues() : new Map<string, string>();
+  const legacyBets = trades.map((t) => legacyBet(t, leagues));
   const summaries = [
     summarizeStrategy({ strategy: 'pm_taker', enabled: config.strategy.paperTradingEnabled, startingBankroll: config.risk.startingBankroll, cash, bets: legacyBets, restingOrders: [] }),
   ];
@@ -83,7 +89,9 @@ export async function buildState(store: Store, scanner: Scanner, config: AppConf
     strategies: summaries,
     bets: toBetRows(legacyBets, extBets, 100),
     makerOrders,
-    budget: b ? { ...b, monthlyBudget: config.odds.monthlyBudget, reserve: config.odds.reserve } : null,
+    budget: b ? { ...b, monthlyBudget: config.odds.monthlyBudget, reserve: config.odds.reserve, refreshTiers: config.odds.refreshTiers } : null,
+    byMarketType: breakdown([...legacyBets, ...extBets], 'marketType'),
+    byLeague: breakdown([...legacyBets, ...extBets], 'league'),
   };
 }
 
@@ -97,22 +105,27 @@ const ODDS_MODE_ES: Record<string, string> = {
 
 const STRATEGY_ES: Record<AnyStrategyId, string> = {
   pm_taker: 'Polymarket tomador (original)',
+  pm_taker_plus: 'Polymarket tomador ampliado (hándicaps, totales y más ligas)',
   pm_maker: 'Polymarket creador (órdenes límite)',
   kalshi_taker: 'Kalshi tomador',
   kalshi_maker: 'Kalshi creador (órdenes límite)',
 };
 
+const MARKET_ES: Record<string, string> = { moneyline: 'ganador', spreads: 'hándicap', totals: 'total (más/menos)' };
+const LEAGUE_NAMES: Record<string, string> = Object.fromEntries([...Object.values(LEAGUES), ...Object.values(EXTRA_LEAGUES)].map((l) => [l.key, l.name]));
+const leagueName = (key: string | null | undefined) => (key ? (LEAGUE_NAMES[key] ?? key) : '?');
+
 const signedPct = (x: number | null | undefined) => (x == null ? '-' : `${x >= 0 ? '+' : ''}${(x * 100).toFixed(2)}%`);
 const when = (iso: string) => escapeHtml(iso.slice(0, 16).replace('T', ' '));
 
 const BET_HEAD =
-  '<tr><th>Fecha</th><th>Estrategia</th><th>Mercado</th><th>Selección</th><th>Precio</th><th>Coste</th><th>EV entrada</th><th>Prob. al cierre</th><th>CLV</th><th>PnL</th></tr>';
+  '<tr><th>Fecha</th><th>Estrategia</th><th>Liga / tipo</th><th>Mercado</th><th>Selección</th><th>Precio</th><th>Coste</th><th>EV entrada</th><th>Prob. al cierre</th><th>CLV</th><th>PnL</th></tr>';
 
 function betRows(bets: BetLike[], settled: boolean): string {
-  if (bets.length === 0) return `<tr><td colspan="10">Ninguna todavía</td></tr>`;
+  if (bets.length === 0) return `<tr><td colspan="11">Ninguna todavía</td></tr>`;
   return bets
     .map(
-      (t) => `<tr><td>${when(t.createdAt)}</td><td>${escapeHtml(STRATEGY_ES[t.strategy])}</td><td>${escapeHtml(t.question)}</td><td>${escapeHtml(t.selection)}</td>
+      (t) => `<tr><td>${when(t.createdAt)}</td><td>${escapeHtml(STRATEGY_ES[t.strategy])}</td><td>${escapeHtml(`${leagueName(t.league)} · ${MARKET_ES[t.marketType ?? 'moneyline']}`)}</td><td>${escapeHtml(t.question)}</td><td>${escapeHtml(t.selection)}</td>
 <td>${t.avgPrice.toFixed(3)}</td><td>${usd(t.cost)}</td><td>${pct(t.evAtEntry)}</td><td>${t.closingFairProb == null ? '-' : pct(t.closingFairProb)}</td><td>${signedPct(t.clv)}</td><td>${settled ? usd(t.pnl) : '-'}</td></tr>`,
     )
     .join('');
@@ -127,6 +140,19 @@ function strategyRows(rows: StrategySummary[]): string {
     .join('');
 }
 
+function breakdownRows(rows: BreakdownRow[], label: (group: string) => string): string {
+  if (rows.length === 0) return `<tr><td colspan="9">Ninguna apuesta todavía</td></tr>`;
+  return rows
+    .map(
+      (r) => `<tr><td>${escapeHtml(STRATEGY_ES[r.strategy])}</td><td>${escapeHtml(label(r.group))}</td><td>${r.open}</td><td>${r.settled}</td><td>${r.wins}</td>
+<td>${usd(r.staked)}</td><td>${usd(r.pnl)}</td><td>${signedPct(r.roi)}</td><td>${signedPct(r.avgClv)} (${r.clvCount})</td></tr>`,
+    )
+    .join('');
+}
+
+const BREAKDOWN_HEAD = (what: string) =>
+  `<tr><th>Estrategia</th><th>${what}</th><th>Abiertas</th><th>Cerradas</th><th>Ganadas</th><th>Apostado (cerradas)</th><th>PnL</th><th>Rendimiento</th><th>CLV medio (n)</th></tr>`;
+
 function orderRows(orders: MakerOrderRecord[]): string {
   if (orders.length === 0) return `<tr><td colspan="8">Ninguna abierta</td></tr>`;
   return orders
@@ -139,8 +165,11 @@ function orderRows(orders: MakerOrderRecord[]): string {
 
 function budgetLine(b: DashboardState['budget']): string {
   if (!b) return '';
-  return `<p>Créditos The Odds API (plan gratis): ${b.usedThisMonth} de ${b.monthlyBudget} usados este mes |
-Restantes según la API: ${b.apiRemaining ?? '-'} | Disponibles ahora: ${b.available} (reserva ${b.reserve}) | Refresco cada ${b.refreshHours} h</p>`;
+  const tiers = b.refreshTiers.length
+    ? ` | Cerca del inicio: ${b.refreshTiers.map((t) => `cada ${t.everyMin} min a menos de ${t.withinMin} min`).join(', ')}`
+    : '';
+  return `<p>Créditos The Odds API (${b.monthlyBudget} al mes): ${b.usedThisMonth} de ${b.monthlyBudget} usados este mes |
+Restantes según la API: ${b.apiRemaining ?? '-'} | Disponibles ahora: ${b.available} (reserva ${b.reserve}) | Refresco cada ${b.refreshHours} h${escapeHtml(tiers)}</p>`;
 }
 
 function signalRows(signals: SignalRecord[]): string {
@@ -181,6 +210,9 @@ ${budgetLine(s.budget)}
 <h2>Comparativa de estrategias</h2>
 <small>Cada estrategia tiene su propia banca virtual. CLV = probabilidad justa de Pinnacle al cierre / precio pagado - 1: si es positivo de forma sostenida, la ventaja es real.</small>
 <table><tr><th>Estrategia</th><th>Activa</th><th>Efectivo</th><th>En juego</th><th>Reservado en órdenes</th><th>Patrimonio</th><th>Ganadas / perdidas</th><th>Apostado (cerradas)</th><th>PnL</th><th>Rendimiento</th><th>CLV medio (n)</th></tr>${strategyRows(s.strategies)}</table>
+<h2>Resultados por tipo de mercado</h2><small>Ganador = moneyline; hándicap = spread; total = más/menos puntos o goles.</small>
+<table>${BREAKDOWN_HEAD('Tipo de mercado')}${breakdownRows(s.byMarketType, (g) => MARKET_ES[g] ?? g)}</table>
+<h2>Resultados por liga</h2><table>${BREAKDOWN_HEAD('Liga')}${breakdownRows(s.byLeague, leagueName)}</table>
 <h2>Apuestas simuladas abiertas</h2><table>${BET_HEAD}${betRows(s.bets.filter((b) => b.status === 'open'), false)}</table>
 <h2>Apuestas simuladas cerradas</h2><table>${BET_HEAD}${betRows(s.bets.filter((b) => b.status === 'settled'), true)}</table>
 <h2>Órdenes límite simuladas (abiertas)</h2><small>Nunca se envían: solo se dan por llenadas si una operación pública se imprime a nuestro precio o mejor.</small>
