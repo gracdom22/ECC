@@ -77,6 +77,21 @@ Fuera de alcance, y bloqueado por diseño: cualquier orden real, cartera (wallet
 | Llenado de órdenes límite simuladas | AVISO | Se da por llenada solo con operaciones públicas posteriores a la orden, a nuestro precio o mejor, y como mucho por su tamaño. Es conservador en tamaño, pero optimista en la cola: no sabemos cuántas órdenes había delante de la nuestra al mismo precio. El resultado del creador es una cota superior. |
 | Presupuesto de The Odds API | PASA | Nunca se supera el presupuesto mensual (500 − 5 de reserva), y el bucle para cuando la API dice que quedan 5 créditos. Las consultas de cierre tienen prioridad, pero salen de ese mismo presupuesto. |
 
+### Plan de pago, hándicaps, totales y ligas nuevas (diciembre de 2026)
+
+| Punto | Resultado | Detalle |
+|---|---|---|
+| Interruptores | PASA | Todo está apagado por defecto (`LINE_MARKETS_ENABLED`, `EXTRA_LEAGUES`, `ODDS_REFRESH_TIERS`, `STRATEGY_PM_TAKER_PLUS_ENABLED`) y el presupuesto por defecto sigue siendo 500. Una prueba comprueba que, sin tocar nada, no se pide ningún mercado nuevo ni se guarda nada nuevo. |
+| Aislamiento de la estrategia original | PASA | La original sigue con "quién gana" y sus 8 ligas, con su banca. Una prueba activa todo y exige que sus apuestas, señales y banca sean idénticas. Efecto secundario a tener en cuenta: con tramos de refresco más rápidos, la original también ve cuotas de Pinnacle más frescas, porque comparte las mismas consultas. Sus reglas no cambian, pero puede encontrar más o menos oportunidades que antes. |
+| Coincidencia de líneas | PASA | Solo se compara exactamente la misma línea (mismo equipo y mismo punto, o mismo total). Si Pinnacle no tiene esa línea, no hay señal; si no la tiene al cierre, el CLV queda vacío. Las líneas de Polymarket se validan dos veces (el campo `line` tiene que coincidir con el texto de la pregunta). |
+| Empates en la línea (push) | AVISO | Con líneas enteras, Pinnacle devuelve el dinero, pero en Polymarket la regla no está clara (se supone que paga 50/50) y en Kalshi "gana por más de N" pierde en el empate. El escáner rebaja la probabilidad justa como si hubiera hasta un 10 % de empate pagado a mitad (`PUSH_PROB_MAX`). Las líneas de Kalshi se convierten a medio punto (más de 7 = −7,5), así que nunca empatan. Hoy todas las líneas que se ven son de medio punto. |
+| Reglas de resolución | AVISO | NHL: se supone que los hándicaps y totales de Polymarket, Kalshi y Pinnacle incluyen la prórroga y los penaltis, como es habitual. Fútbol: tiempo reglamentario. Habría que confirmarlo mercado por mercado antes de una fase con dinero real. |
+| Cobertura de Pinnacle | AVISO | Pinnacle cubre NHL, NCAA, Europa League y Euroliga en The Odds API, pero no siempre publica hándicaps y totales para todos los partidos (sobre todo en NCAA). The Odds API advierte que las cuotas de Pinnacle salen de su web pública y pueden llegar con retraso. |
+| Emparejamiento NCAA | AVISO | Hay cientos de equipos universitarios con nombres parecidos. Se exige el mismo umbral de parecido que en el resto y la misma hora de inicio; los partidos dudosos se descartan. |
+| Presupuesto de The Odds API | PASA | Cada consulta con hándicaps y totales cuesta 3 créditos y el planificador lo tiene en cuenta. El tope mensual se respeta igual. |
+| Crecimiento de la base de datos | AVISO | Con refrescos cada 5 minutos crecen más `odds_snapshots` y `line_snapshots` (esta última solo para partidos con posible apuesta o con apuesta abierta). Conviene vigilar el tamaño en Supabase y, si hace falta, purgar las instantáneas de más de unos meses. |
+| Migración | AVISO | `20261204090000_lines_leagues.sql` solo añade columnas, una tabla y amplía las listas de estrategias permitidas. Se probó en una transacción que se deshizo, sin dejar cambios. Hay que aplicarla antes de desplegar este código. |
+
 ## 3. Acciones bloqueadas
 
 - Enviar órdenes reales a Polymarket o a Kalshi, abrir cuentas en ellos, firmar transacciones o pedir o guardar claves de cartera o de API de trading.

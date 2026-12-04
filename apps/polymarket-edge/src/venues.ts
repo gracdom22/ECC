@@ -1,14 +1,15 @@
 import { fetchBook } from './clients/clob.js';
 import { fetchMarket } from './clients/gamma.js';
-import { fetchKalshiBook, fetchKalshiEvents, fetchKalshiMarket, fetchKalshiSeriesFees, fetchKalshiTrades } from './clients/kalshi.js';
+import { fetchKalshiBook, fetchKalshiEvents, fetchKalshiMarket, fetchKalshiSeriesFees, fetchKalshiTrades, type KalshiEvent } from './clients/kalshi.js';
 import { fetchPolymarketPrints } from './clients/polyTrades.js';
 import { computeSettlement } from './engine/settle.js';
+import { parseKalshiLines } from './kalshi/lines.js';
 import { kalshiBook, kalshiFees, kalshiPrints, kalshiSettlement, parseKalshiEvent, splitKalshiToken } from './kalshi/parse.js';
 import type { League } from './leagues.js';
 import { toPmMarket } from './polymarket/parse.js';
 import type { VenueApi } from './strategies/common.js';
 import type { KalshiVenue } from './strategies/runner.js';
-import type { PmGame } from './types.js';
+import type { LineMarket, PmGame } from './types.js';
 
 /** Read-only public endpoints. No credentials, no order placement. */
 export function polymarketVenue(): VenueApi {
@@ -42,7 +43,7 @@ export function kalshiVenue(opts: { now: () => Date; lookaheadHours: number }): 
       const { ticker, side } = splitKalshiToken(t.tokenId);
       return kalshiSettlement(await fetchKalshiMarket(ticker), side, t);
     },
-    loadGames: async (league: League): Promise<PmGame[]> => {
+    loadGames: async (league: League, withLines = false): Promise<PmGame[]> => {
       const fees = await feesFor(league.kalshiSeries);
       const { events, milestones } = await fetchKalshiEvents(league.kalshiSeries);
       const now = opts.now().getTime();
@@ -54,7 +55,13 @@ export function kalshiVenue(opts: { now: () => Date; lookaheadHours: number }): 
         const start = Date.parse(game.startTime);
         if (start >= now - 6 * 3600_000 && start <= now + opts.lookaheadHours * 3600_000) out.push(game);
       }
-      return out;
+      if (!withLines || out.length === 0) return out;
+      const lineEvents: Array<{ market: LineMarket; events: KalshiEvent[]; fees: ReturnType<typeof kalshiFees> }> = [];
+      for (const [market, series] of [['spreads', league.kalshiSpreadSeries], ['totals', league.kalshiTotalSeries]] as const) {
+        if (!series) continue;
+        lineEvents.push({ market, events: (await fetchKalshiEvents(series)).events, fees: await feesFor(series) });
+      }
+      return out.map((game) => ({ ...game, lineTokens: lineEvents.flatMap((l) => l.events.flatMap((e) => parseKalshiLines(e, game, l.fees, l.market))) }));
     },
   };
 }

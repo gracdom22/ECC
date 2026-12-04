@@ -27,6 +27,8 @@ export const GammaMarketSchema = z
     closed: z.boolean().nullish(),
     acceptingOrders: z.boolean().nullish(),
     sportsMarketType: z.string().nullish(),
+    /** Spread handicap for the first outcome, or the game total. */
+    line: num.nullish(),
     groupItemTitle: z.string().nullish(),
     gameStartTime: z.string().nullish(),
     bestBid: num.nullish(),

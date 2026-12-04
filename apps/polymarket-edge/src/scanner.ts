@@ -2,7 +2,7 @@ import { closingSportsDue, effectiveRefreshHours, oddsBudget, pickSportsToFetch,
 import type { fetchBook } from './clients/clob.js';
 import type { fetchMarket, fetchSeriesEvents } from './clients/gamma.js';
 import { HttpError } from './clients/http.js';
-import type { fetchSharpOdds } from './clients/oddsApi.js';
+import type { fetchSharpOdds, OddsMarketKey } from './clients/oddsApi.js';
 import type { AppConfig } from './config.js';
 import { applyOpen, buildRiskState, checkRisk, type RiskState } from './engine/risk.js';
 import { SCREEN_EV, selectionLabel } from './engine/screen.js';
@@ -12,6 +12,7 @@ import type { League } from './leagues.js';
 import type { Logger } from './logger.js';
 import { computeEdge } from './math/edge.js';
 import { matchGames, type GameMatch } from './matching/match.js';
+import { parsePolymarketLines } from './polymarket/lines.js';
 import { parseGame, toPmMarket } from './polymarket/parse.js';
 import type { Store } from './store/types.js';
 import type { MatchedGame, StrategyCounters } from './strategies/common.js';
@@ -120,9 +121,9 @@ export class Scanner {
     await this.deps.strategies?.beforeOdds(fail);
 
     const gamesByLeague = new Map<string, PmGame[]>();
-    for (const league of config.leagues) {
+    for (const league of this.allLeagues()) {
       try {
-        const games = await this.loadGames(league);
+        const games = await this.loadGames(league, config.leagues.includes(league));
         gamesByLeague.set(league.key, games);
         report.gamesByLeague[league.key] = games.length;
       } catch (err) {
@@ -150,16 +151,29 @@ export class Scanner {
     return report;
   }
 
-  private async loadGames(league: League): Promise<PmGame[]> {
-    const events = await this.deps.api.fetchSeriesEvents(league.polymarketSeriesId, this.now(), this.deps.config.polyLookaheadHours);
+  /** The original taker's leagues, then extra leagues (only when the newer strategies run). */
+  private allLeagues(): League[] {
+    return this.deps.strategies ? [...this.deps.config.leagues, ...this.deps.config.extraLeagues] : this.deps.config.leagues;
+  }
+
+  /** Extra-league games stay out of the original taker's tables. */
+  private async loadGames(league: League, legacy: boolean): Promise<PmGame[]> {
+    const { config, store } = this.deps;
+    const events = await this.deps.api.fetchSeriesEvents(league.polymarketSeriesId, this.now(), config.polyLookaheadHours);
     const games: PmGame[] = [];
     for (const e of events) {
-      const game = parseGame(e, league);
-      if (!game) continue;
-      await this.deps.store.upsertGame(game);
+      const parsed = parseGame(e, league);
+      if (!parsed) continue;
+      const game = config.odds.lineMarkets && this.deps.strategies ? { ...parsed, lineTokens: parsePolymarketLines(e, parsed) } : parsed;
+      if (legacy) await store.upsertGame(game);
       games.push(game);
     }
     return games;
+  }
+
+  /** Credits per request: one per market. */
+  private oddsMarkets(): OddsMarketKey[] {
+    return this.deps.config.odds.lineMarkets && this.deps.strategies ? ['h2h', 'spreads', 'totals'] : ['h2h'];
   }
 
   async settleOpenTrades(): Promise<number> {
@@ -193,34 +207,38 @@ export class Scanner {
     };
     const demand: SportDemand[] = [];
     const upcomingByLeague = new Map<string, PmGame[]>();
-    for (const league of config.leagues) {
+    const leagues = this.allLeagues();
+    const cost = this.oddsMarkets().length;
+    const plan = { tiers: config.odds.refreshTiers, costPerFetch: cost };
+    for (const league of leagues) {
       const upcoming = (gamesByLeague.get(league.key) ?? []).filter(inWindow);
       const starts = [...upcoming, ...(strategies?.kalshiGamesFor(league.key).filter(inWindow) ?? [])].map((g) => g.startTime).sort();
       if (starts.length === 0) continue;
       upcomingByLeague.set(league.key, upcoming);
       demand.push({ sportKey: league.oddsSportKey, nextStart: starts[0]!, lastFetch: await store.lastOddsFetch(league.oddsSportKey) });
     }
-    const refreshHours = effectiveRefreshHours(config.odds.refreshHours, config.odds.minRefreshHours, budget.available, demand.length);
+    const refreshHours = effectiveRefreshHours(config.odds.refreshHours, config.odds.minRefreshHours, budget.available, demand.length, cost);
     report.oddsBudget = { usedThisMonth, apiRemaining, available: budget.available, pool: budget.pool, state: budget.state, refreshHours };
 
     let closing: string[] = [];
     if (strategies) {
-      const targets = (await strategies.closingTargets()).filter((t) => config.leagues.some((l) => l.oddsSportKey === t.sportKey));
+      const targets = (await strategies.closingTargets()).filter((t) => leagues.some((l) => l.oddsSportKey === t.sportKey));
       const lastFetch = new Map<string, string | null>();
       for (const sport of new Set(targets.map((t) => t.sportKey))) lastFetch.set(sport, await store.lastOddsFetch(sport));
-      closing = closingSportsDue(targets, now, config.odds.closingWindowMin, lastFetch).slice(0, budget.pool);
+      closing = closingSportsDue(targets, now, config.odds.closingWindowMin, lastFetch).slice(0, Math.floor(budget.pool / cost));
     }
-    const toFetch = pickSportsToFetch(demand, now, refreshHours, Math.max(budget.available, closing.length), closing);
+    const toFetch = pickSportsToFetch(demand, now, refreshHours, Math.max(budget.available, closing.length * cost), closing, plan);
     if (demand.length > 0 && budget.state === 'exhausted') report.oddsMode = 'budget_exhausted';
-    else if (budget.state === 'paced' && pickSportsToFetch(demand, now, refreshHours, demand.length).length > 0) report.oddsMode = 'budget_paced';
+    else if (budget.state === 'paced' && pickSportsToFetch(demand, now, refreshHours, demand.length * cost, [], plan).length > 0) report.oddsMode = 'budget_paced';
 
     for (const sportKey of toFetch) {
-      const league = config.leagues.find((l) => l.oddsSportKey === sportKey)!;
-      const res = await this.fetchOdds(sportKey, new Date(horizon));
+      const league = leagues.find((l) => l.oddsSportKey === sportKey)!;
+      const res = await this.fetchOdds(sportKey, new Date(horizon), cost);
       if (res === null) break;
       report.oddsFetched.push(sportKey);
       if (closing.includes(sportKey)) report.closingFetched.push(sportKey);
-      const { matched, snapshotByOddsId } = await this.evaluateLeague(upcomingByLeague.get(league.key) ?? [], res.events, report);
+      const games = upcomingByLeague.get(league.key) ?? [];
+      const { matched, snapshotByOddsId } = config.leagues.includes(league) ? await this.evaluateLeague(games, res.events, report) : await this.snapshotOnly(games, res.events);
       await strategies?.onOdds(league, res.events, matched, snapshotByOddsId, fail);
       if (res.remaining !== null && res.remaining <= config.odds.reserve) {
         logger.warn('Odds API quota at the reserve; no more fetches this month', { remaining: res.remaining });
@@ -229,7 +247,7 @@ export class Scanner {
     }
   }
 
-  private async fetchOdds(sportKey: string, commenceTo: Date): Promise<{ events: OddsEvent[]; remaining: number | null } | null> {
+  private async fetchOdds(sportKey: string, commenceTo: Date, cost: number): Promise<{ events: OddsEvent[]; remaining: number | null } | null> {
     const { config, store, logger } = this.deps;
     try {
       const res = await this.deps.api.fetchSharpOdds({
@@ -238,12 +256,13 @@ export class Scanner {
         region: config.odds.region,
         bookmaker: config.odds.bookmaker,
         commenceTo,
+        markets: this.oddsMarkets(),
       });
-      await store.recordApiCall({ provider: 'odds_api', endpoint: sportKey, status: 200, cost: res.quota.last ?? 1, remaining: res.quota.remaining, used: res.quota.used });
+      await store.recordApiCall({ provider: 'odds_api', endpoint: sportKey, status: 200, cost: res.quota.last ?? cost, remaining: res.quota.remaining, used: res.quota.used });
       return { events: res.events, remaining: res.quota.remaining };
     } catch (err) {
       const status = err instanceof HttpError ? err.status : 0;
-      await store.recordApiCall({ provider: 'odds_api', endpoint: sportKey, status, cost: status === 401 ? 0 : 1, remaining: null, used: null });
+      await store.recordApiCall({ provider: 'odds_api', endpoint: sportKey, status, cost: status === 401 ? 0 : cost, remaining: null, used: null });
       if (status === 401 || status === 403) {
         this.oddsKeyRejected = true;
         logger.error('The Odds API rejected ODDS_API_KEY; odds disabled until restart');
@@ -251,6 +270,33 @@ export class Scanner {
       }
       throw err;
     }
+  }
+
+  /** Extra leagues: no original-taker evaluation, just the sharp snapshot and the matches the newer strategies need. */
+  private async snapshotOnly(games: PmGame[], events: OddsEvent[]): Promise<{ matched: MatchedGame[]; snapshotByOddsId: Map<string, string> }> {
+    const { config, store } = this.deps;
+    const matches = matchGames(games, events, { timeToleranceMin: config.matchTimeToleranceMin, threshold: 0.75, ambiguityMargin: 0.05 });
+    const scoreByOdds = new Map(matches.map((m) => [m.odds.id, m.score]));
+    const snapshotByOddsId = new Map<string, string>();
+    for (const ev of events) {
+      const id = await store.insertOddsSnapshot({
+        oddsEventId: ev.id,
+        sportKey: ev.sportKey,
+        bookmaker: ev.bookmaker,
+        commenceTime: ev.commenceTime,
+        homeTeam: ev.homeTeam,
+        awayTeam: ev.awayTeam,
+        outcomes: ev.outcomes,
+        fairProbs: null,
+        overround: null,
+        devigMethod: null,
+        bookmakerLastUpdate: ev.bookmakerLastUpdate,
+        eventId: null,
+        matchScore: scoreByOdds.get(ev.id) ?? null,
+      });
+      snapshotByOddsId.set(ev.id, id);
+    }
+    return { matched: matches.map((match) => ({ match, snapshotId: snapshotByOddsId.get(match.odds.id)! })), snapshotByOddsId };
   }
 
   private async evaluateLeague(games: PmGame[], events: OddsEvent[], report: CycleReport): Promise<{ matched: MatchedGame[]; snapshotByOddsId: Map<string, string> }> {

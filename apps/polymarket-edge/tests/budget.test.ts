@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { closingSportsDue, daysLeftInMonth, effectiveRefreshHours, oddsBudget, pickSportsToFetch, quotaForMonth } from '../src/budget.js';
+import { closingSportsDue, daysLeftInMonth, effectiveRefreshHours, oddsBudget, parseRefreshTiers, pickSportsToFetch, quotaForMonth, refreshMinutesFor } from '../src/budget.js';
 
 describe('daysLeftInMonth', () => {
   it('counts today', () => {
@@ -105,5 +105,78 @@ describe('closingSportsDue', () => {
   it('skips sports already fetched inside the window', () => {
     const last = new Map([['basketball_nba', '2026-12-03T22:45:00Z'], ['soccer_italy_serie_a', '2026-12-03T22:00:00Z']]);
     expect(closingSportsDue(targets, now, 20, last)).toEqual(['soccer_italy_serie_a']);
+  });
+});
+
+describe('parseRefreshTiers', () => {
+  it('parses "minutes-to-kickoff:refresh-minutes" pairs, nearest tier first', () => {
+    expect(parseRefreshTiers('120:15, 30:5,360:60')).toEqual([
+      { withinMin: 30, everyMin: 5 },
+      { withinMin: 120, everyMin: 15 },
+      { withinMin: 360, everyMin: 60 },
+    ]);
+    expect(parseRefreshTiers('')).toEqual([]);
+    expect(parseRefreshTiers('  ')).toEqual([]);
+  });
+
+  it('rejects malformed tiers', () => {
+    expect(() => parseRefreshTiers('30')).toThrow(/ODDS_REFRESH_TIERS/);
+    expect(() => parseRefreshTiers('30:0')).toThrow(/ODDS_REFRESH_TIERS/);
+    expect(() => parseRefreshTiers('-5:5')).toThrow(/ODDS_REFRESH_TIERS/);
+    expect(() => parseRefreshTiers('a:b')).toThrow(/ODDS_REFRESH_TIERS/);
+  });
+});
+
+describe('refreshMinutesFor', () => {
+  const tiers = parseRefreshTiers('30:5,120:15,360:60');
+  it('refreshes faster the closer kickoff is, never slower than the base interval', () => {
+    expect(refreshMinutesFor(10, 180, tiers)).toBe(5);
+    expect(refreshMinutesFor(30, 180, tiers)).toBe(5);
+    expect(refreshMinutesFor(90, 180, tiers)).toBe(15);
+    expect(refreshMinutesFor(300, 180, tiers)).toBe(60);
+    expect(refreshMinutesFor(600, 180, tiers)).toBe(180);
+    expect(refreshMinutesFor(300, 30, tiers)).toBe(30);
+    expect(refreshMinutesFor(-5, 180, tiers)).toBe(180);
+    expect(refreshMinutesFor(10, 180, [])).toBe(180);
+  });
+});
+
+describe('pickSportsToFetch with tiers and multi-market cost', () => {
+  const now = new Date('2026-12-03T18:00:00Z');
+  const at = (min: number) => new Date(now.getTime() + min * 60_000).toISOString();
+  const demand = [
+    { sportKey: 'basketball_nba', nextStart: at(20), lastFetch: at(-6) },
+    { sportKey: 'icehockey_nhl', nextStart: at(100), lastFetch: at(-10) },
+    { sportKey: 'soccer_epl', nextStart: at(900), lastFetch: at(-120) },
+  ];
+  const tiers = parseRefreshTiers('30:5,120:15,360:60');
+
+  it('fetches a sport near kickoff every few minutes and leaves distant ones on the base interval', () => {
+    expect(pickSportsToFetch(demand, now, 3, 99, [], { tiers })).toEqual(['basketball_nba']);
+    const later = new Date(now.getTime() + 6 * 60_000);
+    expect(pickSportsToFetch(demand, later, 3, 99, [], { tiers })).toEqual(['basketball_nba', 'icehockey_nhl']);
+    expect(pickSportsToFetch(demand, now, 2, 99, [], { tiers })).toEqual(['basketball_nba', 'soccer_epl']);
+  });
+
+  it('allows a minute of slack so a 5-minute tier is not skipped by scheduling jitter', () => {
+    const d = [{ sportKey: 'basketball_nba', nextStart: at(20), lastFetch: at(-4.5) }];
+    expect(pickSportsToFetch(d, now, 3, 99, [], { tiers })).toEqual(['basketball_nba']);
+    expect(pickSportsToFetch(d, now, 3, 99)).toEqual([]);
+  });
+
+  it('charges each fetch its market count and never spends more than the credits given', () => {
+    const all = [...demand, { sportKey: 'basketball_ncaab', nextStart: at(25), lastFetch: null }];
+    expect(pickSportsToFetch(all, now, 2, 7, [], { tiers, costPerFetch: 3 })).toEqual(['basketball_nba', 'basketball_ncaab']);
+    expect(pickSportsToFetch(all, now, 2, 2, [], { tiers, costPerFetch: 3 })).toEqual([]);
+    expect(pickSportsToFetch(all, now, 2, 6, ['soccer_epl'], { tiers, costPerFetch: 3 })).toEqual(['soccer_epl', 'basketball_nba']);
+  });
+});
+
+describe('effectiveRefreshHours with multi-market cost', () => {
+  it('counts every market of a fetch against the spare credits', () => {
+    expect(effectiveRefreshHours(6, 2, 40, 5)).toBe(2);
+    expect(effectiveRefreshHours(6, 2, 40, 5, 3)).toBe(3);
+    expect(effectiveRefreshHours(6, 2, 60, 5, 3)).toBe(2);
+    expect(effectiveRefreshHours(6, 2, 29, 5, 3)).toBe(6);
   });
 });

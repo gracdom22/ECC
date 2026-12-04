@@ -1,4 +1,4 @@
-import type { OddsEvent, PmGame, PmTeam } from '../types.js';
+import type { OddsEvent, PmGame, PmTeam, Selection } from '../types.js';
 import { teamSimilarity } from './normalize.js';
 
 export interface MatchOptions {
@@ -82,10 +82,11 @@ export function matchGames(games: readonly PmGame[], candidates: readonly OddsEv
  */
 export function selectionFairProb(
   match: GameMatch,
-  selection: { kind: 'team'; teamIndex: number } | { kind: 'draw' },
+  selection: Selection,
   fairByOutcome: ReadonlyMap<string, number>,
 ): number | null {
   if (selection.kind === 'draw') return fairByOutcome.get('Draw') ?? null;
+  if (selection.kind !== 'team') return null;
   const bookName = match.teamMap[selection.teamIndex];
   if (bookName === undefined) return null;
   return fairByOutcome.get(bookName) ?? null;

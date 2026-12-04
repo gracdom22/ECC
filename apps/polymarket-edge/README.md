@@ -7,7 +7,7 @@ Escáner de **apuestas simuladas** (paper trading) en deportes. Compara el preci
 ## Cómo funciona, en cuatro pasos
 
 1. **Lee los mercados** (gratis, solo lectura). Cada 10 minutos descarga los partidos de las próximas 48 horas de NBA, NFL, Premier League, LaLiga, Bundesliga, Serie A, Ligue 1 y Champions. Solo usa el mercado de quién gana: dos opciones en NBA y NFL, y tres en fútbol (local, empate, visitante). Kalshi se lee con su API pública de datos de mercado.
-2. **Lee Pinnacle** a través de The Odds API, región `eu`. El plan gratuito da 500 créditos al mes. El escáner los reparte a lo largo del mes: lleva una "línea de ritmo" (lo que debería llevar gastado a estas alturas del mes, más un margen de 2 días) y, si va por debajo, refresca más a menudo (hasta cada 2 horas). Nunca pasa de 500 − 5 de reserva, y para en cuanto la API dice que quedan 5. Unos 20 minutos antes de cada partido con una apuesta abierta hace una consulta extra para guardar la **cuota de cierre**.
+2. **Lee Pinnacle** a través de The Odds API, región `eu`. El plan gratuito da 500 créditos al mes. El escáner los reparte a lo largo del mes: lleva una "línea de ritmo" (lo que debería llevar gastado a estas alturas del mes, más un margen de 2 días) y, si va por debajo, refresca más a menudo (hasta cada 2 horas). Nunca pasa de 500 − 5 de reserva, y para en cuanto la API dice que quedan 5. Unos 20 minutos antes de cada partido con una apuesta abierta hace una consulta extra para guardar la **cuota de cierre**. Con un plan de pago se sube el presupuesto y se activan los "tramos" de refresco (ver [Plan de 20.000 créditos](#plan-de-20000-créditos-the-odds-api-20k)).
 3. **Calcula la ventaja.** A las cuotas de Pinnacle les quita el margen de la casa (lo que se llama *de-vig*) para obtener la probabilidad justa. Después la compara con el precio real del libro de órdenes, incluida la comisión:
    - EV = probabilidad justa / coste por acción − 1
    - Solo se apuesta si la EV está entre el +2 % y el +15 %. Una EV mayor suele indicar un error de datos y se descarta.
@@ -17,22 +17,43 @@ Hay disyuntores de seguridad: cada estrategia deja de abrir apuestas si pierde m
 
 ## Estrategias
 
-Cada estrategia tiene su etiqueta, su propia banca virtual de 1.000 $ y su interruptor. La original no cambia.
+Cada estrategia tiene su etiqueta, su propia banca virtual de 1.000 $ y su interruptor. La original no cambia: sigue solo con "quién gana" y sus 8 ligas, con su propia banca.
 
 | Etiqueta | Qué hace | Interruptor |
 |---|---|---|
 | `pm_taker` | La original: compra en Polymarket al precio de venta (ask) cuando hay ventaja. | `PAPER_TRADING_ENABLED` |
+| `pm_taker_plus` | Como la original, en Polymarket, pero para los mercados nuevos: hándicaps y totales en las 8 ligas de siempre, y todos los tipos de mercado en las ligas nuevas. Banca propia de 1.000 $. | `STRATEGY_PM_TAKER_PLUS_ENABLED` |
 | `pm_maker` | Deja una orden límite simulada en Polymarket por debajo del mejor precio de venta, calculada para que, si se llena, tenga al menos +2 % de EV. Sin comisión de tomador. | `STRATEGY_PM_MAKER_ENABLED` |
 | `kalshi_taker` | Como la original, pero en Kalshi y con la tabla de comisiones publicada por Kalshi. | `STRATEGY_KALSHI_TAKER_ENABLED` |
 | `kalshi_maker` | Como `pm_maker`, pero en Kalshi (con su comisión de creador). | `STRATEGY_KALSHI_MAKER_ENABLED` |
 
 **Cuándo se da por llenada una orden límite simulada** (regla conservadora): solo cuando, después de colocarla, una operación pública real se imprime a nuestro precio o mejor, y como mucho por el tamaño de esa operación. Se cancela al empezar el partido, si la cuota de Pinnacle se queda vieja o si la probabilidad justa se mueve en contra; si se mueve y la orden no tiene nada llenado, se recoloca al nuevo precio.
 
+### Hándicaps, totales y más ligas (apagado por defecto)
+
+Con `LINE_MARKETS_ENABLED=true`, las estrategias nuevas (`pm_taker_plus`, `pm_maker`, `kalshi_taker` y `kalshi_maker`) miran también:
+
+- **Hándicap** (*spread*): por ejemplo "Heat −10,5". Gana si el Heat gana por 11 o más.
+- **Total** (más/menos): por ejemplo "Más de 232,5 puntos".
+
+Reglas:
+
+- **Solo la misma línea.** Si Polymarket o Kalshi ofrecen "−10,5" y Pinnacle tiene "−9,5", no se compara: se ignora.
+- **De-vig por pareja.** Se quita el margen a cada pareja de Pinnacle (Heat −10,5 / Wizards +10,5; Más 232,5 / Menos 232,5).
+- **Empates en la línea** (*push*). Con líneas enteras (por ejemplo −7) se puede empatar con la línea. Pinnacle devuelve el dinero, pero el mercado de predicción puede pagar la mitad o nada. Por prudencia, el escáner rebaja la probabilidad justa como si hubiera hasta un 10 % de empate pagado a mitad (`PUSH_PROB_MAX`). Hoy todas las líneas que se ven en Polymarket y Kalshi son de medio punto, así que no hay empate posible.
+- **Una apuesta por partido y estrategia**, como antes. Si hay varias opciones con ventaja en el mismo partido, se queda la de mayor EV.
+
+Con `EXTRA_LEAGUES` se añaden ligas que existen tanto en un mercado (Polymarket o Kalshi) como en Pinnacle vía The Odds API: `nhl` (NHL), `ncaab` (baloncesto universitario NCAA), `ncaaf` (fútbol americano universitario NCAA), `uel` (Europa League) y `euroleague` (Euroliga, solo "quién gana"). La estrategia original **no** las usa.
+
+Cada apuesta guarda su **tipo de mercado** (ganador, hándicap o total) y su **liga**, y el panel muestra los resultados desglosados por ambos.
+
 ## CLV (valor de la línea de cierre)
 
 Para cada apuesta de todas las estrategias se guarda la probabilidad justa de Pinnacle al cierre (la última cuota antes del partido) y el CLV:
 
 - CLV = probabilidad justa al cierre / precio pagado − 1
+
+En hándicaps y totales, el CLV se calcula con la cuota de cierre de Pinnacle **para la misma línea**. Si al cierre Pinnacle ya no ofrece esa línea, el CLV queda vacío en vez de inventarse.
 
 Un CLV medio positivo y sostenido es la mejor señal de que la ventaja es real, mucho antes de que lo diga el resultado (que con pocas apuestas es sobre todo suerte).
 
@@ -43,7 +64,8 @@ La web del servicio (la URL que da Railway) muestra:
 - la banca de la estrategia original (efectivo, dinero en juego y resultado acumulado);
 - los créditos de The Odds API: usados este mes, restantes según la API, disponibles ahora y cada cuántas horas se refresca;
 - la **comparativa de estrategias**: efectivo, dinero en juego, reservado en órdenes, patrimonio, ganadas/perdidas, apostado, PnL, rendimiento sobre lo apostado y CLV medio;
-- las apuestas abiertas y cerradas de todas las estrategias, cada una con su probabilidad al cierre y su CLV;
+- las apuestas abiertas y cerradas de todas las estrategias, cada una con su liga, su tipo de mercado, su probabilidad al cierre y su CLV;
+- los resultados **por tipo de mercado** y **por liga** de cada estrategia;
 - las órdenes límite simuladas abiertas;
 - las últimas señales con EV positiva de la estrategia original, cada una con su estado. Por ejemplo, `traded` significa que se apostó, `below_threshold` que la ventaja era demasiado pequeña y `risk_blocked` que se frenó por los límites de riesgo.
 
@@ -59,9 +81,36 @@ Arriba aparece un aviso si falta alguna clave. Si las cuotas están "en pausa po
 | `DASHBOARD_PASSWORD` | No | Si la pones, el panel pide contraseña (con cualquier usuario). |
 | `PAPER_TRADING_ENABLED` | No | Ponla en `false` para que la estrategia original registre señales sin simular apuestas. |
 | `STRATEGY_PM_MAKER_ENABLED`, `STRATEGY_KALSHI_TAKER_ENABLED`, `STRATEGY_KALSHI_MAKER_ENABLED` | No | `true` para activar cada estrategia nueva. Por defecto, apagadas. |
-| `LEAGUES` | No | Ligas separadas por comas: `nba,nfl,epl,laliga,bundesliga,seriea,ligue1,ucl`. |
+| `STRATEGY_PM_TAKER_PLUS_ENABLED` | No | `true` para activar `pm_taker_plus`. Por defecto, apagada. |
+| `LINE_MARKETS_ENABLED` | No | `true` para usar hándicaps y totales (cada consulta a The Odds API cuesta 3 créditos en vez de 1). Por defecto, `false`. |
+| `EXTRA_LEAGUES` | No | Ligas extra para las estrategias nuevas, separadas por comas: `nhl,ncaab,ncaaf,uel,euroleague`. Por defecto, ninguna. |
+| `ODDS_MONTHLY_BUDGET` | No | Créditos al mes de The Odds API. Por defecto `500` (plan gratuito). |
+| `ODDS_REFRESH_TIERS` | No | Tramos de refresco según lo que falta para el partido (ver abajo). Por defecto, vacío (comportamiento de siempre). |
+| `LEAGUES` | No | Ligas de la estrategia original, separadas por comas: `nba,nfl,epl,laliga,bundesliga,seriea,ligue1,ucl`. |
 
 El resto de ajustes (topes, umbrales, presupuesto de consultas) están en [.env.example](.env.example) y en `src/config.ts`.
+
+## Plan de 20.000 créditos (The Odds API 20K)
+
+Valores recomendados en Railway para el plan de 20.000 créditos al mes:
+
+| Variable | Valor |
+|---|---|
+| `ODDS_MONTHLY_BUDGET` | `20000` |
+| `ODDS_RESERVE` | `100` |
+| `SCAN_INTERVAL_MIN` | `5` |
+| `ODDS_REFRESH_HOURS` | `6` |
+| `ODDS_MIN_REFRESH_HOURS` | `6` |
+| `ODDS_REFRESH_TIERS` | `20:5,60:15,180:60` |
+| `LINE_MARKETS_ENABLED` | `true` |
+| `EXTRA_LEAGUES` | `nhl,ncaab,ncaaf,uel,euroleague` |
+| `STRATEGY_PM_TAKER_PLUS_ENABLED` | `true` |
+
+`ODDS_REFRESH_TIERS=20:5,60:15,180:60` se lee así: cada liga se refresca cada 5 minutos si su próximo partido empieza en 20 minutos o menos, cada 15 si empieza en una hora o menos, cada 60 si empieza en 3 horas o menos, y cada 6 horas (`ODDS_REFRESH_HOURS`) si falta más. La consulta de cierre antes de cada partido con apuesta abierta se mantiene.
+
+Consumo esperado, simulado con el calendario real de Polymarket del 4 al 7 de diciembre de 2026 (13 ligas, 3 créditos por consulta): unos 430 créditos un jueves y unos 670 un viernes o sábado. Son entre 15.000 y 17.000 al mes, por debajo de 20.000. Aunque un mes venga más cargado, el escáner nunca pasa del presupuesto: si va por encima de la línea de ritmo, espera.
+
+Sin `LINE_MARKETS_ENABLED`, cada consulta cuesta 1 crédito y el consumo baja a un tercio.
 
 ## Base de datos (Supabase)
 
@@ -80,6 +129,9 @@ Las migraciones están en `supabase/migrations/` y solo añaden cosas (nunca bor
 | `maker_orders` | Órdenes límite simuladas. |
 | `strategy_trades` | Apuestas simuladas de las estrategias nuevas, con su CLV. |
 | `strategy_bankroll` | Libro de movimientos de cada banca nueva. |
+| `line_snapshots` | Cuotas de Pinnacle de hándicaps y totales, solo de partidos que alguna estrategia puede apostar o tiene apostados (para el CLV). |
+
+`strategy_signals`, `maker_orders`, `strategy_trades` y `paper_trades` tienen además la columna `market_type` (por defecto `moneyline`, "quién gana"); las tres primeras también `line` (la línea del hándicap o del total). La migración `20261204090000_lines_leagues.sql` hay que aplicarla **antes** de desplegar este código.
 
 Todas las tablas tienen RLS activado y no se pueden leer con la clave pública; solo el servicio, con la clave secreta, accede a ellas.
 
@@ -88,7 +140,7 @@ Todas las tablas tienen RLS activado y no se pueden leer con la clave pública; 
 ```bash
 cd apps/polymarket-edge
 npm install
-npm test               # pruebas (de-vig, edge, Kelly, CLV, órdenes límite, Kalshi, presupuesto, escáner, panel)
+npm test               # pruebas (de-vig, edge, Kelly, CLV, órdenes límite, Kalshi, hándicaps y totales, presupuesto, escáner, panel)
 npm run test:coverage  # cobertura (mínimo 80 %)
 npm run once           # un ciclo real contra las APIs y muestra el informe
 npm run dev            # servicio completo con panel en http://localhost:8080

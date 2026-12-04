@@ -27,6 +27,8 @@ export function strategyTrade(over: Partial<NewStrategyTrade> = {}): NewStrategy
     sportKey: 'basketball_nba',
     fairKey: 'Miami Heat',
     fairNegate: false,
+    marketType: 'moneyline',
+    line: null,
     ...over,
   };
 }
@@ -55,6 +57,8 @@ export function makerOrder(over: Partial<NewMakerOrder> = {}): NewMakerOrder {
     sportKey: 'basketball_nba',
     fairKey: 'Miami Heat',
     fairNegate: false,
+    marketType: 'moneyline',
+    line: null,
     placedAt: NOW.toISOString(),
     lastPrintTs: Math.floor(NOW.getTime() / 1000),
     ...over,

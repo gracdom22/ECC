@@ -7,8 +7,17 @@ export interface PmTeam {
   ordering?: 'home' | 'away';
 }
 
-/** What a token pays out on: a team winning, or a draw. */
-export type Selection = { kind: 'team'; teamIndex: number } | { kind: 'draw' };
+/** What a token pays out on: a team winning (or covering a spread), a draw, or a game total going over/under. */
+export type Selection = { kind: 'team'; teamIndex: number } | { kind: 'draw' } | { kind: 'over' } | { kind: 'under' };
+
+export type LineMarket = 'spreads' | 'totals';
+export type MarketType = 'moneyline' | LineMarket;
+
+/** Handicap or total a token is priced on. Spreads carry the point for the token's own team (-10.5 = must win by 11+). */
+export interface LineSpec {
+  market: LineMarket;
+  point: number;
+}
 
 export interface PmToken {
   marketId: string;
@@ -35,6 +44,8 @@ export interface PmToken {
   sizeStep?: number;
   /** Venue rounds each order's total fee up to this amount (Kalshi: one cent). */
   feeRoundingUsd?: number;
+  /** Set on spread/total tokens; absent on moneyline tokens. */
+  line?: LineSpec;
 }
 
 export interface PmMarket {
@@ -58,7 +69,10 @@ export interface PmGame {
   startTime: string;
   teams: PmTeam[];
   markets: PmMarket[];
+  /** Moneyline tokens: the only ones the original taker ever sees. */
   tokens: PmToken[];
+  /** Spread and total tokens, filled only when line markets are enabled. */
+  lineTokens?: PmToken[];
 }
 
 export interface BookOutcome {
@@ -76,6 +90,14 @@ export interface OddsEvent {
   bookmakerLastUpdate: string | null;
   /** h2h outcomes with decimal prices. Names are team names or "Draw". */
   outcomes: BookOutcome[];
+  /** Spread/total outcomes, present only when those markets were requested. */
+  lines?: LineOutcome[];
+}
+
+export interface LineOutcome extends BookOutcome {
+  market: LineMarket;
+  /** Spreads: handicap for `name`; totals: the total, with `name` "Over" or "Under". */
+  point: number;
 }
 
 export interface OrderLevel {

@@ -1,11 +1,14 @@
 import type { Settlement } from '../engine/settle.js';
+import type { LineMarket } from '../types.js';
 import type { MemoryStore } from './memory.js';
 import type {
   ClosingTarget,
   ClvCandidate,
   ClvRecord,
+  LineSnapshotRecord,
   MakerOrderPatch,
   MakerOrderRecord,
+  NewLineSnapshot,
   NewMakerOrder,
   NewStrategySignal,
   NewStrategyTrade,
@@ -33,6 +36,7 @@ export class MemoryStrategyStore implements StrategyStore {
   readonly signals: StrategySignalRecord[] = [];
   readonly orders: MakerOrderRecord[] = [];
   readonly ledger: LedgerRow[] = [];
+  readonly lineSnapshots: LineSnapshotRecord[] = [];
   private readonly clvDone = new Set<string>();
   private seq = 0;
 
@@ -67,6 +71,7 @@ export class MemoryStrategyStore implements StrategyStore {
         cost: t.cost,
         fairProb: t.fairProb,
         startTime: this.legacy.games.get(t.eventId)?.startTime ?? null,
+        marketType: 'moneyline',
         oddsEventId: null,
         fairKey: null,
         fairNegate: null,
@@ -83,6 +88,7 @@ export class MemoryStrategyStore implements StrategyStore {
         cost: t.cost,
         fairProb: t.fairProb,
         startTime: t.startTime,
+        marketType: t.marketType,
         oddsEventId: t.oddsEventId,
         fairKey: t.fairKey,
         fairNegate: t.fairNegate,
@@ -104,6 +110,15 @@ export class MemoryStrategyStore implements StrategyStore {
       .reverse();
   }
 
+  async insertLineSnapshot(s: NewLineSnapshot): Promise<void> {
+    this.lineSnapshots.push({ ...s, id: this.nextId(), fetchedAt: this.clock().toISOString() });
+  }
+
+  async lineSnapshotsForOddsEvent(oddsEventId: string, market: LineMarket, beforeIso: string): Promise<LineSnapshotRecord[]> {
+    const before = Date.parse(beforeIso);
+    return this.lineSnapshots.filter((s) => s.oddsEventId === oddsEventId && s.market === market && Date.parse(s.fetchedAt) < before).reverse();
+  }
+
   async recordClv(table: TradeTable, tradeId: string, r: ClvRecord): Promise<void> {
     this.clvDone.add(`${table}:${tradeId}`);
     const patch = { closingFairProb: r.closingFairProb, clv: r.clv, closingEv: r.closingEv };
@@ -114,6 +129,15 @@ export class MemoryStrategyStore implements StrategyStore {
       const i = this.trades.findIndex((t) => t.id === tradeId);
       if (i >= 0) this.trades[i] = { ...this.trades[i]!, ...patch };
     }
+  }
+
+  async legacyTradeLeagues(): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    for (const t of this.legacy.trades) {
+      const league = this.legacy.games.get(t.eventId)?.league;
+      if (league) out.set(t.id, league);
+    }
+    return out;
   }
 
   async listClosingTargets(): Promise<ClosingTarget[]> {

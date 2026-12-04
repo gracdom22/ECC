@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config.js';
-import { summarizeStrategy, toBetRows, type BetLike } from '../src/dashboard.js';
+import { breakdown, summarizeStrategy, toBetRows, type BetLike } from '../src/dashboard.js';
 import type { Scanner } from '../src/scanner.js';
 import { buildState, renderDashboard } from '../src/server.js';
 import { MemoryStore } from '../src/store/memory.js';
@@ -82,6 +82,8 @@ describe('dashboard with strategies', () => {
     const [t] = await ext.listStrategyTrades();
     await ext.recordClv('strategy_trades', t!.id, { closingFairProb: 0.5, closingSnapshotId: null, clv: 0.1111, closingEv: 0.05 });
     await ext.insertMakerOrder(makerOrder({ eventId: 'e9', selection: 'Lakers' }));
+    await store.upsertGame({ eventId: 'ev-legacy', slug: 's', title: 'Celtics vs. Knicks', league: 'nba', startTime: NOW.toISOString(), teams: [], markets: [], tokens: [] });
+    await store.openTrade({ signalId: null, eventId: 'ev-legacy', marketId: 'm', tokenId: 't', question: 'Celtics vs. Knicks', selection: 'Celtics', outcomeIndex: 0, shares: 10, avgPrice: 0.5, fees: 0, cost: 5, fairProb: 0.55, evAtEntry: 0.1 });
     const scanner = { lastReport: cycle } as Scanner;
     return buildState(store, scanner, config, ext);
   }
@@ -102,13 +104,14 @@ describe('dashboard with strategies', () => {
 
   it('exposes per-strategy summaries, unified bets with CLV, resting orders and the odds budget', async () => {
     const s = await state(cycle('budget_paced'));
-    expect(s.strategies.map((x) => x.strategy)).toEqual(['pm_taker', 'pm_maker', 'kalshi_taker', 'kalshi_maker']);
+    expect(s.strategies.map((x) => x.strategy)).toEqual(['pm_taker', 'pm_taker_plus', 'pm_maker', 'kalshi_taker', 'kalshi_maker']);
     expect(s.strategies.find((x) => x.strategy === 'pm_maker')).toMatchObject({ enabled: true, cash: 980, openExposure: 20, clvCount: 1 });
     expect(s.strategies.find((x) => x.strategy === 'kalshi_taker')).toMatchObject({ enabled: false });
-    expect(s.bets[0]).toMatchObject({ strategy: 'pm_maker', clv: 0.1111, closingFairProb: 0.5 });
+    expect(s.bets.find((b) => b.strategy === 'pm_maker')).toMatchObject({ clv: 0.1111, closingFairProb: 0.5, marketType: 'moneyline' });
+    expect(s.bets.find((b) => b.strategy === 'pm_taker')).toMatchObject({ league: 'nba', marketType: 'moneyline' });
     expect(s.makerOrders).toHaveLength(1);
     expect(s.budget).toMatchObject({ usedThisMonth: 40, monthlyBudget: 500, available: 3 });
-    expect(s.cash).toBe(1000);
+    expect(s.cash).toBe(995);
   });
 
   it('renders the comparison table, CLV columns, resting orders and a paced-budget message', async () => {
@@ -127,5 +130,63 @@ describe('dashboard with strategies', () => {
   it('still says the monthly budget is used up only when it really is', async () => {
     const html = renderDashboard(await state(cycle('budget_exhausted')));
     expect(html).toContain('presupuesto mensual agotado');
+  });
+});
+
+describe('breakdown', () => {
+  const bets: BetLike[] = [
+    bet({ id: 'a', strategy: 'pm_taker', marketType: 'moneyline', league: 'nba', pnl: 5, cost: 10, clv: 0.02 }),
+    bet({ id: 'b', strategy: 'pm_taker', marketType: 'moneyline', league: 'epl', pnl: -10, cost: 10, clv: null }),
+    bet({ id: 'c', strategy: 'pm_taker_plus', marketType: 'spreads', league: 'nba', pnl: 8, cost: 10, clv: 0.04 }),
+    bet({ id: 'd', strategy: 'pm_taker_plus', marketType: 'totals', league: 'nhl', status: 'open', pnl: null, cost: 7, clv: null }),
+    bet({ id: 'e', strategy: 'pm_taker_plus', marketType: 'spreads', league: 'nhl', pnl: -10, cost: 10, clv: -0.01 }),
+  ];
+
+  it('groups results per strategy and market type', () => {
+    expect(breakdown(bets, 'marketType')).toEqual([
+      { strategy: 'pm_taker', group: 'moneyline', open: 0, settled: 2, wins: 1, staked: 20, pnl: -5, roi: -0.25, avgClv: 0.02, clvCount: 1 },
+      { strategy: 'pm_taker_plus', group: 'spreads', open: 0, settled: 2, wins: 1, staked: 20, pnl: -2, roi: -0.1, avgClv: 0.015, clvCount: 2 },
+      { strategy: 'pm_taker_plus', group: 'totals', open: 1, settled: 0, wins: 0, staked: 0, pnl: 0, roi: null, avgClv: null, clvCount: 0 },
+    ]);
+  });
+
+  it('groups by league, treating a missing league or type as unknown/moneyline', () => {
+    const rows = breakdown([...bets, bet({ id: 'f', strategy: 'pm_maker', league: undefined, marketType: undefined })], 'league');
+    expect(rows.map((r) => [r.strategy, r.group, r.settled])).toEqual([
+      ['pm_taker', 'epl', 1],
+      ['pm_taker', 'nba', 1],
+      ['pm_taker_plus', 'nba', 1],
+      ['pm_taker_plus', 'nhl', 1],
+      ['pm_maker', '?', 1],
+    ]);
+    expect(breakdown([bet({ id: 'g', marketType: undefined })], 'marketType')[0]!.group).toBe('moneyline');
+  });
+});
+
+describe('dashboard breakdown tables', () => {
+  it('shows results by market type and league, legacy bets included with their league', async () => {
+    const config = loadConfig({ STRATEGY_PM_MAKER_ENABLED: 'true' });
+    const clock = () => NOW;
+    const store = new MemoryStore(clock);
+    const ext = new MemoryStrategyStore(store, clock);
+    await store.ensureBankroll(1000);
+    await ext.ensureStrategyBankroll('pm_taker_plus', 1000);
+    await store.upsertGame({ eventId: 'ev-legacy', slug: 's', title: 'Celtics vs. Knicks', league: 'nba', startTime: NOW.toISOString(), teams: [], markets: [], tokens: [] });
+    await store.openTrade({ signalId: null, eventId: 'ev-legacy', marketId: 'm', tokenId: 't', question: 'Celtics vs. Knicks', selection: 'Celtics', outcomeIndex: 0, shares: 10, avgPrice: 0.5, fees: 0, cost: 5, fairProb: 0.55, evAtEntry: 0.1 });
+    await ext.openStrategyTrade(strategyTrade({ strategy: 'pm_taker_plus', league: 'nhl', marketType: 'totals', line: 5.5, selection: 'Over 5.5', cost: 9 }));
+    const s = await buildState(store, { lastReport: null } as Scanner, config, ext);
+    expect(s.byMarketType.map((r) => [r.strategy, r.group, r.open])).toEqual([
+      ['pm_taker', 'moneyline', 1],
+      ['pm_taker_plus', 'totals', 1],
+    ]);
+    expect(s.byLeague.map((r) => [r.strategy, r.group])).toEqual([
+      ['pm_taker', 'nba'],
+      ['pm_taker_plus', 'nhl'],
+    ]);
+    const html = renderDashboard(s);
+    expect(html).toContain('Resultados por tipo de mercado');
+    expect(html).toContain('Resultados por liga');
+    expect(html).toContain('total (más/menos)');
+    expect(html).toContain('NHL');
   });
 });
