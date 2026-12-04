@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { resolveLeagues, type League } from './leagues.js';
+import { parseRefreshTiers, type RefreshTier } from './budget.js';
+import { resolveExtraLeagues, resolveLeagues, type League } from './leagues.js';
 import type { StrategyConfig } from './engine/signals.js';
 import type { RiskLimits } from './engine/risk.js';
 
@@ -16,6 +17,7 @@ const optionalSecret = z
 const EnvSchema = z.object({
   PORT: num(8080, 1, 65535),
   LEAGUES: z.string().default('nba,nfl,epl,laliga,bundesliga,seriea,ligue1,ucl'),
+  EXTRA_LEAGUES: z.string().default(''),
   SCAN_INTERVAL_MIN: num(10, 1, 1440),
   POLY_LOOKAHEAD_HOURS: num(48, 1, 336),
 
@@ -29,6 +31,9 @@ const EnvSchema = z.object({
   ODDS_BURST_DAYS: num(2, 0, 31),
   ODDS_MIN_REFRESH_HOURS: num(2, 0.25, 168),
   CLOSING_WINDOW_MIN: num(20, 0, 240),
+  ODDS_REFRESH_TIERS: z.string().default(''),
+  LINE_MARKETS_ENABLED: bool,
+  PUSH_PROB_MAX: num(0.1, 0, 0.5),
   DEVIG_METHOD: z.enum(['multiplicative', 'power', 'shin']).default('power'),
   MATCH_TIME_TOLERANCE_MIN: num(180, 5, 1440),
 
@@ -51,6 +56,7 @@ const EnvSchema = z.object({
   MAX_DRAWDOWN_PCT: num(0.3, 0, 1),
   MAX_TRADES_PER_DAY: num(20, 0, 10_000),
 
+  STRATEGY_PM_TAKER_PLUS_ENABLED: bool,
   STRATEGY_PM_MAKER_ENABLED: bool,
   STRATEGY_KALSHI_TAKER_ENABLED: bool,
   STRATEGY_KALSHI_MAKER_ENABLED: bool,
@@ -63,6 +69,8 @@ const EnvSchema = z.object({
 export interface AppConfig {
   port: number;
   leagues: League[];
+  /** Leagues only the newer strategies trade (never the original taker). */
+  extraLeagues: League[];
   scanIntervalMin: number;
   polyLookaheadHours: number;
   odds: {
@@ -77,6 +85,10 @@ export interface AppConfig {
     minRefreshHours: number;
     /** Minutes before kickoff in which one extra fetch is made for games with an open bet. */
     closingWindowMin: number;
+    /** Faster refreshes as kickoff nears; empty keeps the single refresh interval. */
+    refreshTiers: RefreshTier[];
+    /** Also request spreads and totals (each extra market costs one more credit per request). */
+    lineMarkets: boolean;
   };
   matchTimeToleranceMin: number;
   supabase: { url: string; secretKey?: string };
@@ -84,11 +96,14 @@ export interface AppConfig {
   risk: RiskLimits;
   /** Extra strategies, each on its own virtual bankroll. The original taker is not affected by these. */
   strategies: {
+    pmTakerPlus: boolean;
     pmMaker: boolean;
     kalshiTaker: boolean;
     kalshiMaker: boolean;
     startingBankroll: number;
     makerMaxBelowBid: number;
+    /** Highest push chance assumed when pricing a whole-number spread or total. */
+    pushProbMax: number;
   };
   dashboardPassword?: string;
 }
@@ -100,9 +115,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     throw new Error(`Invalid configuration: ${issues}`);
   }
   const e = parsed.data;
+  const leagues = resolveLeagues(e.LEAGUES.split(',').filter((s) => s.trim()));
   return {
     port: e.PORT,
-    leagues: resolveLeagues(e.LEAGUES.split(',').filter((s) => s.trim())),
+    leagues,
+    extraLeagues: resolveExtraLeagues(e.EXTRA_LEAGUES.split(',').filter((s) => s.trim())).filter((x) => !leagues.some((l) => l.key === x.key)),
     scanIntervalMin: e.SCAN_INTERVAL_MIN,
     polyLookaheadHours: e.POLY_LOOKAHEAD_HOURS,
     odds: {
@@ -116,6 +133,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       burstDays: e.ODDS_BURST_DAYS,
       minRefreshHours: e.ODDS_MIN_REFRESH_HOURS,
       closingWindowMin: e.CLOSING_WINDOW_MIN,
+      refreshTiers: parseRefreshTiers(e.ODDS_REFRESH_TIERS),
+      lineMarkets: e.LINE_MARKETS_ENABLED ?? false,
     },
     matchTimeToleranceMin: e.MATCH_TIME_TOLERANCE_MIN,
     supabase: { url: e.SUPABASE_URL, secretKey: e.SUPABASE_SECRET_KEY },
@@ -142,11 +161,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       maxTradesPerDay: e.MAX_TRADES_PER_DAY,
     },
     strategies: {
+      pmTakerPlus: e.STRATEGY_PM_TAKER_PLUS_ENABLED ?? false,
       pmMaker: e.STRATEGY_PM_MAKER_ENABLED ?? false,
       kalshiTaker: e.STRATEGY_KALSHI_TAKER_ENABLED ?? false,
       kalshiMaker: e.STRATEGY_KALSHI_MAKER_ENABLED ?? false,
       startingBankroll: e.STRATEGY_BANKROLL_START,
       makerMaxBelowBid: e.MAKER_MAX_BELOW_BID,
+      pushProbMax: e.PUSH_PROB_MAX,
     },
     dashboardPassword: e.DASHBOARD_PASSWORD,
   };

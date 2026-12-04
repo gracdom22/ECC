@@ -5,9 +5,10 @@ import type { Settlement } from '../engine/settle.js';
 import type { Logger } from '../logger.js';
 import type { GameMatch } from '../matching/match.js';
 import type { StrategyId, StrategyStore, StrategyTradeRecord, Venue } from '../store/strategyTypes.js';
-import type { OrderBook } from '../types.js';
+import { fairBooksFor, marketTypeOf, type FairBooks } from '../lines/fair.js';
+import type { MarketType, OrderBook, PmToken } from '../types.js';
 
-export const STRATEGIES: readonly StrategyId[] = ['pm_maker', 'kalshi_taker', 'kalshi_maker'];
+export const STRATEGIES: readonly StrategyId[] = ['pm_taker_plus', 'pm_maker', 'kalshi_taker', 'kalshi_maker'];
 
 export interface VenueApi {
   venue: Venue;
@@ -45,7 +46,22 @@ export interface MatchedGame {
 }
 
 export function isEnabled(config: AppConfig, s: StrategyId): boolean {
-  return s === 'pm_maker' ? config.strategies.pmMaker : s === 'kalshi_taker' ? config.strategies.kalshiTaker : config.strategies.kalshiMaker;
+  const flags: Record<StrategyId, boolean> = {
+    pm_taker_plus: config.strategies.pmTakerPlus,
+    pm_maker: config.strategies.pmMaker,
+    kalshi_taker: config.strategies.kalshiTaker,
+    kalshi_maker: config.strategies.kalshiMaker,
+  };
+  return flags[s];
+}
+
+export function fairBooks(ctx: StrategyContext, match: GameMatch): FairBooks {
+  return fairBooksFor(match, ctx.config.strategy.devigMethod, ctx.config.strategies.pushProbMax);
+}
+
+/** Market type and line recorded on every signal, order and bet. */
+export function marketFields(token: PmToken): { marketType: MarketType; line: number | null } {
+  return { marketType: marketTypeOf(token), line: token.line?.point ?? null };
 }
 
 export const round2 = (x: number) => Math.round(x * 100) / 100;

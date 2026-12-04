@@ -68,3 +68,41 @@ describe('MemoryStore', () => {
     expect(await s.lastOddsFetch('soccer_italy_serie_a')).toBeNull();
   });
 });
+
+describe('paid-plan settings', () => {
+  it('keep every new feature off by default, with the free-tier budget', () => {
+    const c = loadConfig({});
+    expect(c.odds.monthlyBudget).toBe(500);
+    expect(c.odds.lineMarkets).toBe(false);
+    expect(c.odds.refreshTiers).toEqual([]);
+    expect(c.extraLeagues).toEqual([]);
+    expect(c.strategies.pmTakerPlus).toBe(false);
+    expect(c.strategies.pushProbMax).toBe(0.1);
+  });
+
+  it('read the 20K plan settings', () => {
+    const c = loadConfig({
+      ODDS_MONTHLY_BUDGET: '20000',
+      LINE_MARKETS_ENABLED: 'true',
+      ODDS_REFRESH_TIERS: '30:5,120:15',
+      EXTRA_LEAGUES: 'NHL, ncaab,uel,ncaab',
+      STRATEGY_PM_TAKER_PLUS_ENABLED: 'yes',
+    });
+    expect(c.odds.monthlyBudget).toBe(20000);
+    expect(c.odds.lineMarkets).toBe(true);
+    expect(c.odds.refreshTiers).toEqual([{ withinMin: 30, everyMin: 5 }, { withinMin: 120, everyMin: 15 }]);
+    expect(c.extraLeagues.map((l) => [l.key, l.oddsSportKey, l.polymarketSeriesId, l.kalshiSeries])).toEqual([
+      ['nhl', 'icehockey_nhl', '10346', 'KXNHLGAME'],
+      ['ncaab', 'basketball_ncaab', '10470', 'KXNCAAMBGAME'],
+      ['uel', 'soccer_uefa_europa_league', '10209', 'KXUELGAME'],
+    ]);
+    expect(c.strategies.pmTakerPlus).toBe(true);
+  });
+
+  it('reject unknown extra leagues, original leagues as extras, and bad tiers', () => {
+    expect(() => loadConfig({ EXTRA_LEAGUES: 'nhl,cricket' })).toThrow(/Unknown extra league/);
+    expect(() => loadConfig({ EXTRA_LEAGUES: 'nba' })).toThrow(/Unknown extra league/);
+    expect(() => loadConfig({ ODDS_REFRESH_TIERS: '30-5' })).toThrow(/ODDS_REFRESH_TIERS/);
+    expect(() => loadConfig({ PUSH_PROB_MAX: '0.9' })).toThrow(/PUSH_PROB_MAX/);
+  });
+});

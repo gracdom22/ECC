@@ -1,24 +1,32 @@
 import { applyOpen, checkRisk } from '../engine/risk.js';
 import { SCREEN_EV, selectionLabel } from '../engine/screen.js';
-import { fairBookFor, gateQuote, planTrade, quoteFromBook, tokenFairProb, type Quote } from '../engine/signals.js';
+import { gateQuote, planTrade, quoteFromBook, type Quote } from '../engine/signals.js';
+import { allTokens, fairKeyFor, strategyFairProb } from '../lines/fair.js';
 import { computeEdge } from '../math/edge.js';
 import type { OrderBook, PmToken } from '../types.js';
-import { isEnabled, roundFeeUp, round2, strategyRisk, type MatchedGame, type StrategyContext, type VenueApi } from './common.js';
+import { fairBooks, isEnabled, marketFields, roundFeeUp, round2, strategyRisk, type MatchedGame, type StrategyContext, type VenueApi } from './common.js';
 
 /**
- * Same rules as the original Polymarket taker (gates, Kelly, circuit breakers), applied to another
- * venue's book and booked on the strategy's own bankroll.
+ * Same rules as the original Polymarket taker (gates, Kelly, circuit breakers), booked on the
+ * strategy's own bankroll: on Kalshi, or on Polymarket over spreads, totals and extra leagues.
+ * Still one position per game, on whichever market type shows the best edge.
  */
-export async function runTaker(ctx: StrategyContext, venue: VenueApi, strategy: 'kalshi_taker', games: readonly MatchedGame[]): Promise<void> {
+export async function runTaker(
+  ctx: StrategyContext,
+  venue: VenueApi,
+  strategy: 'kalshi_taker' | 'pm_taker_plus',
+  games: readonly MatchedGame[],
+  include: (token: PmToken) => boolean = () => true,
+): Promise<void> {
   if (!isEnabled(ctx.config, strategy)) return;
   const { config, store, logger } = ctx;
   let risk = await strategyRisk(ctx, strategy);
   for (const { match, snapshotId } of games) {
-    const fair = fairBookFor(match, config.strategy.devigMethod);
-    if (!fair) continue;
+    const fair = fairBooks(ctx, match);
+    if (!fair.money && !fair.lines) continue;
     const quotes: Array<{ token: PmToken; fairProb: number; quote: Quote; book: OrderBook }> = [];
-    for (const token of match.game.tokens) {
-      const fairProb = tokenFairProb(match, token, fair);
+    for (const token of allTokens(match.game).filter(include)) {
+      const fairProb = strategyFairProb(match, token, fair);
       if (fairProb === null || fairProb <= 0 || fairProb >= 1 || token.gammaAsk === null) continue;
       if (computeEdge(fairProb, token.gammaAsk, token.fees).ev < SCREEN_EV) continue;
       const book = await venue.fetchBook(token.tokenId);
@@ -38,6 +46,7 @@ export async function runTaker(ctx: StrategyContext, venue: VenueApi, strategy: 
       const signalId = await store.insertStrategySignal({
         strategy,
         venue: venue.venue,
+        ...marketFields(token),
         eventId: game.eventId,
         marketId: token.marketId,
         tokenId: token.tokenId,
@@ -59,6 +68,8 @@ export async function runTaker(ctx: StrategyContext, venue: VenueApi, strategy: 
       if (signalId === null) continue;
       ctx.counters.signals++;
       if (plan?.status !== 'traded') continue;
+      const fairKey = fairKeyFor(match, token);
+      if (fairKey === null) continue;
 
       const shares = token.sizeStep && token.sizeStep >= 1 ? Math.floor(plan.fill.shares) : Math.floor(plan.fill.shares * 1e4) / 1e4;
       if (shares <= 0) continue;
@@ -87,8 +98,9 @@ export async function runTaker(ctx: StrategyContext, venue: VenueApi, strategy: 
         evAtEntry: (fairProb * shares) / cost - 1,
         oddsEventId: match.odds.id,
         sportKey: match.odds.sportKey,
-        fairKey: token.selection.kind === 'draw' ? 'Draw' : match.teamMap[token.selection.teamIndex]!,
+        fairKey,
         fairNegate: token.negate,
+        ...marketFields(token),
       });
       risk = applyOpen(risk, game.eventId, trade.cost);
       ctx.counters.trades++;

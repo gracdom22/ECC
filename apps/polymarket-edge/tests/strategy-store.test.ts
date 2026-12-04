@@ -15,6 +15,8 @@ function stores() {
 const signal = (over: Partial<NewStrategySignal> = {}): NewStrategySignal => ({
   strategy: 'kalshi_taker',
   venue: 'kalshi',
+  marketType: 'moneyline',
+  line: null,
   eventId: 'e',
   marketId: 'm',
   tokenId: 't',

@@ -1,14 +1,15 @@
 import type { Settlement } from '../engine/settle.js';
 import type { SignalStatus } from '../engine/signals.js';
-import type { BookOutcome } from '../types.js';
+import type { BookOutcome, LineMarket, LineOutcome, MarketType } from '../types.js';
 
 /** New strategies, each with its own virtual bankroll. The original taker lives in the legacy tables as `pm_taker`. */
-export type StrategyId = 'pm_maker' | 'kalshi_taker' | 'kalshi_maker';
+export type StrategyId = 'pm_taker_plus' | 'pm_maker' | 'kalshi_taker' | 'kalshi_maker';
 export type AnyStrategyId = 'pm_taker' | StrategyId;
 export type Venue = 'polymarket' | 'kalshi';
 
 export const STRATEGY_VENUE: Record<AnyStrategyId, Venue> = {
   pm_taker: 'polymarket',
+  pm_taker_plus: 'polymarket',
   pm_maker: 'polymarket',
   kalshi_taker: 'kalshi',
   kalshi_maker: 'kalshi',
@@ -35,6 +36,7 @@ export interface ClvCandidate {
   cost: number;
   fairProb: number;
   startTime: string | null;
+  marketType: MarketType;
   /** Known for new strategies; legacy trades recover it from the entry snapshot. */
   oddsEventId: string | null;
   fairKey: string | null;
@@ -60,6 +62,8 @@ export type StrategySignalStatus = SignalStatus | 'order_placed' | 'too_far_from
 export interface NewStrategySignal {
   strategy: StrategyId;
   venue: Venue;
+  marketType: MarketType;
+  line: number | null;
   eventId: string;
   marketId: string;
   tokenId: string;
@@ -91,6 +95,9 @@ export interface SharpRef {
   sportKey: string;
   fairKey: string;
   fairNegate: boolean;
+  marketType: MarketType;
+  /** The token's own handicap or total; null on moneyline. */
+  line: number | null;
 }
 
 export interface NewStrategyTrade extends SharpRef {
@@ -163,12 +170,31 @@ export interface MakerOrderRecord extends NewMakerOrder {
 
 export type MakerOrderPatch = Partial<Pick<MakerOrderRecord, 'filledShares' | 'lastPrintTs' | 'status' | 'cancelReason' | 'closedAt' | 'fairProb' | 'oddsSnapshotId'>>;
 
+export interface NewLineSnapshot {
+  oddsEventId: string;
+  sportKey: string;
+  market: LineMarket;
+  commenceTime: string;
+  bookmakerLastUpdate: string | null;
+  outcomes: LineOutcome[];
+}
+
+export interface LineSnapshotRecord extends NewLineSnapshot {
+  id: string;
+  fetchedAt: string;
+}
+
 export interface StrategyStore {
   listClvCandidates(): Promise<ClvCandidate[]>;
   getSnapshot(id: string): Promise<SnapshotRecord | null>;
   /** Snapshots of one bookmaker event fetched before `beforeIso`, newest first. */
   snapshotsForOddsEvent(oddsEventId: string, beforeIso: string): Promise<SnapshotRecord[]>;
+  insertLineSnapshot(s: NewLineSnapshot): Promise<void>;
+  /** Spread or total snapshots of one bookmaker event fetched before `beforeIso`, newest first. */
+  lineSnapshotsForOddsEvent(oddsEventId: string, market: LineMarket, beforeIso: string): Promise<LineSnapshotRecord[]>;
   recordClv(table: TradeTable, tradeId: string, r: ClvRecord): Promise<void>;
+  /** League of each original-taker trade, read through its event (dashboard only). */
+  legacyTradeLeagues(): Promise<Map<string, string>>;
   /** Bookmaker events behind every open bet or resting order, across all strategies. */
   listClosingTargets(): Promise<ClosingTarget[]>;
 

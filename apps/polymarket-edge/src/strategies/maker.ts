@@ -1,11 +1,11 @@
 import { applyOpen, checkRisk } from '../engine/risk.js';
 import { applyPrints, makerQuote, pickMakerCandidate, reviewOrder, sharesFor, type MakerConfig, type MakerQuote } from '../engine/maker.js';
 import { selectionLabel } from '../engine/screen.js';
-import { fairBookFor, tokenFairProb } from '../engine/signals.js';
 import { sizeStake } from '../math/kelly.js';
 import type { MakerOrderRecord, NewMakerOrder } from '../store/strategyTypes.js';
 import type { PmToken } from '../types.js';
-import { isEnabled, roundFeeUp, round2, strategyRisk, topOfBook, type MatchedGame, type StrategyContext, type VenueApi } from './common.js';
+import { allTokens, fairKeyFor, strategyFairProb } from '../lines/fair.js';
+import { fairBooks, isEnabled, marketFields, roundFeeUp, round2, strategyRisk, topOfBook, type MatchedGame, type StrategyContext, type VenueApi } from './common.js';
 
 export type MakerStrategy = NewMakerOrder['strategy'];
 
@@ -44,6 +44,8 @@ export async function closeOrder(ctx: StrategyContext, o: MakerOrderRecord, fill
       sportKey: o.sportKey,
       fairKey: o.fairKey,
       fairNegate: o.fairNegate,
+      marketType: o.marketType,
+      line: o.line,
     });
     ctx.counters.trades++;
     ctx.logger.info('maker fill booked', { strategy: o.strategy, tradeId: trade.id, shares: filledShares, price: o.limitPrice, cost });
@@ -91,9 +93,8 @@ export async function reviewMakerOrders(ctx: StrategyContext, venue: VenueApi, s
   for (const o of await ctx.store.listMakerOrders({ status: 'open', strategy })) {
     const g = byEvent.get(o.eventId);
     if (!g) continue;
-    const fair = fairBookFor(g.match, ctx.config.strategy.devigMethod);
-    const token = g.match.game.tokens.find((t) => t.tokenId === o.tokenId);
-    const fairProb = fair && token ? tokenFairProb(g.match, token, fair) : null;
+    const token = allTokens(g.match.game).find((t) => t.tokenId === o.tokenId);
+    const fairProb = token ? strategyFairProb(g.match, token, fairBooks(ctx, g.match)) : null;
     let quote: MakerQuote = { ok: false, status: 'stale_odds', reason: 'no fair price' };
     if (token && fairProb !== null && fairProb > 0 && fairProb < 1) quote = (await quoteToken(ctx, venue, token, fairProb)).quote;
     const decision = reviewOrder(o, quote);
@@ -115,12 +116,12 @@ export async function placeMakerOrders(ctx: StrategyContext, venue: VenueApi, st
     if ((Date.parse(game.startTime) - now.getTime()) / 60_000 < cfg.minMinutesToStart) continue;
     const oddsAge = match.odds.bookmakerLastUpdate ? (now.getTime() - Date.parse(match.odds.bookmakerLastUpdate)) / 60_000 : 0;
     if (oddsAge > cfg.maxOddsAgeMin) continue;
-    const fair = fairBookFor(match, cfg.devigMethod);
-    if (!fair) continue;
+    const fair = fairBooks(ctx, match);
+    if (!fair.money && !fair.lines) continue;
 
     const candidates = [];
-    for (const token of game.tokens) {
-      const fairProb = tokenFairProb(match, token, fair);
+    for (const token of allTokens(game)) {
+      const fairProb = strategyFairProb(match, token, fair);
       if (fairProb === null || fairProb <= 0 || fairProb >= 1) continue;
       if (token.gammaAsk !== null && fairProb / (1 + cfg.minEdge) < token.gammaAsk - cfg.maxSpread - config.strategies.makerMaxBelowBid) continue;
       const { top, quote } = await quoteToken(ctx, venue, token, fairProb);
@@ -139,6 +140,7 @@ export async function placeMakerOrders(ctx: StrategyContext, venue: VenueApi, st
     const signalId = await store.insertStrategySignal({
       strategy,
       venue: venue.venue,
+      ...marketFields(token),
       eventId: game.eventId,
       marketId: token.marketId,
       tokenId: token.tokenId,
@@ -161,7 +163,8 @@ export async function placeMakerOrders(ctx: StrategyContext, venue: VenueApi, st
     ctx.counters.signals++;
     if (status !== 'order_placed') continue;
 
-    const fairKey = token.selection.kind === 'draw' ? 'Draw' : match.teamMap[token.selection.teamIndex]!;
+    const fairKey = fairKeyFor(match, token);
+    if (fairKey === null) continue;
     await store.insertMakerOrder({
       strategy,
       venue: venue.venue,
@@ -187,6 +190,7 @@ export async function placeMakerOrders(ctx: StrategyContext, venue: VenueApi, st
       sportKey: match.odds.sportKey,
       fairKey,
       fairNegate: token.negate,
+      ...marketFields(token),
     });
     risk = applyOpen(risk, game.eventId, shares * quote.cost);
     ctx.counters.ordersPlaced++;

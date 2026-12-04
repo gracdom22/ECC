@@ -1,12 +1,14 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { Settlement } from '../engine/settle.js';
-import type { BookOutcome } from '../types.js';
+import type { BookOutcome, LineMarket, LineOutcome, MarketType } from '../types.js';
 import type {
   ClosingTarget,
   ClvCandidate,
   ClvRecord,
+  LineSnapshotRecord,
   MakerOrderPatch,
   MakerOrderRecord,
+  NewLineSnapshot,
   NewMakerOrder,
   NewStrategySignal,
   NewStrategyTrade,
@@ -42,6 +44,21 @@ function toSnapshot(r: Row): SnapshotRecord {
   };
 }
 
+const marketTypeOf = (v: unknown): MarketType => (v === 'spreads' || v === 'totals' ? v : 'moneyline');
+
+function toLineSnapshot(r: Row): LineSnapshotRecord {
+  return {
+    id: String(r.id),
+    oddsEventId: String(r.odds_event_id),
+    sportKey: String(r.sport_key),
+    market: r.market === 'totals' ? 'totals' : 'spreads',
+    commenceTime: String(r.commence_time),
+    bookmakerLastUpdate: sOrNull(r.bookmaker_last_update),
+    fetchedAt: String(r.fetched_at),
+    outcomes: r.outcomes as LineOutcome[],
+  };
+}
+
 function toStrategyTrade(r: Row): StrategyTradeRecord {
   return {
     id: String(r.id),
@@ -68,6 +85,8 @@ function toStrategyTrade(r: Row): StrategyTradeRecord {
     sportKey: String(r.sport_key),
     fairKey: String(r.fair_key),
     fairNegate: Boolean(r.fair_negate),
+    marketType: marketTypeOf(r.market_type),
+    line: nOrNull(r.line),
     status: r.status as StrategyTradeRecord['status'],
     createdAt: String(r.created_at),
     settledAt: sOrNull(r.settled_at),
@@ -86,6 +105,8 @@ function toSignal(r: Row): StrategySignalRecord {
     createdAt: String(r.created_at),
     strategy: r.strategy as StrategyId,
     venue: r.venue as StrategySignalRecord['venue'],
+    marketType: marketTypeOf(r.market_type),
+    line: nOrNull(r.line),
     eventId: String(r.event_id),
     marketId: String(r.market_id),
     tokenId: String(r.token_id),
@@ -132,6 +153,8 @@ function toOrder(r: Row): MakerOrderRecord {
     sportKey: String(r.sport_key),
     fairKey: String(r.fair_key),
     fairNegate: Boolean(r.fair_negate),
+    marketType: marketTypeOf(r.market_type),
+    line: nOrNull(r.line),
     placedAt: String(r.placed_at),
     lastPrintTs: n(r.last_print_ts),
     status: r.status as MakerOrderRecord['status'],
@@ -158,7 +181,7 @@ export class SupabaseStrategyStore implements StrategyStore {
       'clv candidates (paper_trades)',
     ) as Row[];
     const ext = check(
-      await this.db.from('strategy_trades').select('id, strategy, avg_price, shares, cost, fair_prob, start_time, odds_event_id, fair_key, fair_negate').is('clv_computed_at', null).limit(500),
+      await this.db.from('strategy_trades').select('id, strategy, avg_price, shares, cost, fair_prob, start_time, odds_event_id, fair_key, fair_negate, market_type').is('clv_computed_at', null).limit(500),
       'clv candidates (strategy_trades)',
     ) as Row[];
     return [
@@ -174,6 +197,7 @@ export class SupabaseStrategyStore implements StrategyStore {
           cost: n(r.cost),
           fairProb: n(r.fair_prob),
           startTime: event ? String(event.start_time) : null,
+          marketType: 'moneyline',
           oddsEventId: null,
           fairKey: null,
           fairNegate: null,
@@ -190,6 +214,7 @@ export class SupabaseStrategyStore implements StrategyStore {
           cost: n(r.cost),
           fairProb: n(r.fair_prob),
           startTime: String(r.start_time),
+          marketType: marketTypeOf(r.market_type),
           oddsEventId: String(r.odds_event_id),
           fairKey: String(r.fair_key),
           fairNegate: Boolean(r.fair_negate),
@@ -212,6 +237,28 @@ export class SupabaseStrategyStore implements StrategyStore {
     return rows.map(toSnapshot);
   }
 
+  async insertLineSnapshot(s: NewLineSnapshot): Promise<void> {
+    check(
+      await this.db.from('line_snapshots').insert({
+        odds_event_id: s.oddsEventId,
+        sport_key: s.sportKey,
+        market: s.market,
+        commence_time: s.commenceTime,
+        bookmaker_last_update: s.bookmakerLastUpdate,
+        outcomes: s.outcomes,
+      }),
+      'insert line_snapshots',
+    );
+  }
+
+  async lineSnapshotsForOddsEvent(oddsEventId: string, market: LineMarket, beforeIso: string): Promise<LineSnapshotRecord[]> {
+    const rows = check(
+      await this.db.from('line_snapshots').select('*').eq('odds_event_id', oddsEventId).eq('market', market).lt('fetched_at', beforeIso).order('fetched_at', { ascending: false }).limit(20),
+      'line snapshots for odds event',
+    ) as Row[];
+    return rows.map(toLineSnapshot);
+  }
+
   async recordClv(table: TradeTable, tradeId: string, r: ClvRecord): Promise<void> {
     check(
       await this.db
@@ -227,6 +274,16 @@ export class SupabaseStrategyStore implements StrategyStore {
         .is('clv_computed_at', null),
       `record clv (${table})`,
     );
+  }
+
+  async legacyTradeLeagues(): Promise<Map<string, string>> {
+    const rows = check(await this.db.from('paper_trades').select('id, event:events(league)').order('id', { ascending: false }).limit(5000), 'legacy trade leagues') as Row[];
+    const out = new Map<string, string>();
+    for (const r of rows) {
+      const event = one(r.event as Row | Row[] | null);
+      if (event?.league) out.set(String(r.id), String(event.league));
+    }
+    return out;
   }
 
   async listClosingTargets(): Promise<ClosingTarget[]> {
@@ -263,6 +320,8 @@ export class SupabaseStrategyStore implements StrategyStore {
           {
             strategy: s.strategy,
             venue: s.venue,
+            market_type: s.marketType,
+            line: s.line,
             event_id: s.eventId,
             market_id: s.marketId,
             token_id: s.tokenId,
@@ -320,6 +379,8 @@ export class SupabaseStrategyStore implements StrategyStore {
           sport_key: t.sportKey,
           fair_key: t.fairKey,
           fair_negate: t.fairNegate,
+          market_type: t.marketType,
+          line: t.line,
         },
       }),
       'open_strategy_trade',
@@ -368,6 +429,8 @@ export class SupabaseStrategyStore implements StrategyStore {
           sport_key: o.sportKey,
           fair_key: o.fairKey,
           fair_negate: o.fairNegate,
+          market_type: o.marketType,
+          line: o.line,
           placed_at: o.placedAt,
           last_print_ts: o.lastPrintTs,
         })
