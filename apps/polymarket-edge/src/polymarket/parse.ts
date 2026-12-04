@@ -54,12 +54,12 @@ export function toPmMarket(m: GammaMarket): PmMarket {
   };
 }
 
-function teamIndexForLabel(teams: readonly PmTeam[], label: string): number {
+export function teamIndexForLabel(teams: readonly PmTeam[], label: string): number {
   const norm = normalizeTeamName(label);
   return teams.findIndex((t) => normalizeTeamName(t.name) === norm || (t.alias != null && normalizeTeamName(t.alias) === norm));
 }
 
-function baseToken(m: GammaMarket, pm: PmMarket, outcomeIndex: number, selection: Selection, negate: boolean): PmToken | null {
+export function baseToken(m: GammaMarket, pm: PmMarket, outcomeIndex: number, selection: Selection, negate: boolean): PmToken | null {
   const tokenId = pm.tokenIds[outcomeIndex];
   if (!tokenId) return null;
   return {
@@ -93,7 +93,7 @@ function twoWayTokens(markets: GammaMarket[], teams: PmTeam[]): PmToken[] | null
   return out.every(Boolean) ? (out as PmToken[]) : null;
 }
 
-function soccerSelection(m: GammaMarket, teams: PmTeam[]): Selection | null {
+function soccerSelection(m: GammaMarket, teams: PmTeam[]): Extract<Selection, { kind: 'team' | 'draw' }> | null {
   const suffix = m.slug.split('-').pop()?.toLowerCase() ?? '';
   if (suffix === 'draw' || (m.groupItemTitle ?? '').toLowerCase().startsWith('draw')) return { kind: 'draw' };
   const byAbbr = teams.findIndex((t) => t.abbreviation?.toLowerCase() === suffix);

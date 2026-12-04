@@ -1,4 +1,5 @@
 import { closingFairForEntry, closingFairForKey, computeClv, fairFromOutcomes, pickClosingSnapshot } from '../engine/clv.js';
+import { lineFairBook } from '../lines/fair.js';
 import type { Logger } from '../logger.js';
 import type { DevigMethod } from '../math/devig.js';
 import type { ClvCandidate, SnapshotRecord, StrategyStore } from '../store/strategyTypes.js';
@@ -8,6 +9,8 @@ export interface ClvJobDeps {
   devigMethod: DevigMethod;
   now: Date;
   logger: Logger;
+  /** Same push allowance used when the bet was priced (whole-number lines only). */
+  pushProbMax?: number;
 }
 
 const NO_CLV = { closingFairProb: null, closingSnapshotId: null, clv: null, closingEv: null };
@@ -17,7 +20,17 @@ function fairOf(s: SnapshotRecord, method: DevigMethod): Map<string, number> | n
   return fairFromOutcomes(s.outcomes, method);
 }
 
-async function closingFor(c: ClvCandidate, d: ClvJobDeps): Promise<{ p: number; snapshotId: string } | null> {
+/** Spread/total bets close against the same line only: if the sharp main line moved, there is no like-for-like price. */
+async function lineClosingFor(c: ClvCandidate, d: ClvJobDeps): Promise<{ p: number; snapshotId: null } | null> {
+  if (c.marketType === 'moneyline' || !c.oddsEventId || c.fairKey === null) return null;
+  const closing = pickClosingSnapshot(await d.store.lineSnapshotsForOddsEvent(c.oddsEventId, c.marketType, c.startTime!), c.startTime!);
+  if (!closing) return null;
+  const p = lineFairBook(closing.outcomes, d.devigMethod, d.pushProbMax ?? 0.1).get(c.fairKey);
+  return p !== undefined && p > 0 && p < 1 ? { p, snapshotId: null } : null;
+}
+
+async function closingFor(c: ClvCandidate, d: ClvJobDeps): Promise<{ p: number; snapshotId: string | null } | null> {
+  if (c.marketType !== 'moneyline') return lineClosingFor(c, d);
   let oddsEventId = c.oddsEventId;
   let entryFair: Record<string, number> | null = null;
   if (!oddsEventId) {

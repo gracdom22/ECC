@@ -27,7 +27,7 @@ export function splitKalshiToken(tokenId: string): { ticker: string; side: Kalsh
 }
 
 const round6 = (x: number) => Math.round(x * 1e6) / 1e6;
-const validAsk = (v: number | null | undefined) => (v != null && Number.isFinite(v) && v > 0 && v < 1 ? round6(v) : null);
+export const validAsk = (v: number | null | undefined) => (v != null && Number.isFinite(v) && v > 0 && v < 1 ? round6(v) : null);
 const isTie = (m: KalshiMarket) => m.yes_sub_title.trim().toLowerCase() === 'tie';
 const suffixOf = (ticker: string) => ticker.slice(ticker.lastIndexOf('-') + 1).toUpperCase();
 
@@ -65,7 +65,7 @@ function teamFor(m: KalshiMarket, nick: string | undefined): PmTeam {
   return { name: city.toLowerCase().includes(nick.toLowerCase()) ? city : `${city} ${nick}`, alias: nick };
 }
 
-function tickOf(m: KalshiMarket): number {
+export function tickOf(m: KalshiMarket): number {
   const ranges = m.price_ranges ?? [];
   return ranges.length === 1 && ranges[0]!.step > 0 ? ranges[0]!.step : 0.01;
 }

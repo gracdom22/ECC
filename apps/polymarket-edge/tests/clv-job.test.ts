@@ -83,3 +83,38 @@ describe('computePendingClv', () => {
     expect(await ext.listClvCandidates()).toHaveLength(0);
   });
 });
+
+describe('computePendingClv for spread and total bets', () => {
+  const spreads = (heat: number, magic: number, point = -3.5) => [
+    { market: 'spreads' as const, name: 'Miami Heat', price: heat, point },
+    { market: 'spreads' as const, name: 'Orlando Magic', price: magic, point: -point },
+  ];
+
+  async function lineSetup() {
+    const s = await setup();
+    await run(s.ext, '2026-12-03T23:10:00Z');
+    await s.ext.ensureStrategyBankroll('pm_taker_plus', 1000);
+    const trade = await s.ext.openStrategyTrade(strategyTrade({ strategy: 'pm_taker_plus', oddsEventId: 'odds1', fairKey: 'Miami Heat|-3.5', fairNegate: false, marketType: 'spreads', line: -3.5, startTime: START, avgPrice: 0.48, shares: 20, cost: 9.7 }));
+    return { ...s, trade };
+  }
+
+  it('prices the close from the last line snapshot before kickoff on the same line', async () => {
+    const { ext, trade, setNow } = await lineSetup();
+    setNow('2026-12-03T22:40:00Z');
+    await ext.insertLineSnapshot({ oddsEventId: 'odds1', sportKey: 'basketball_nba', market: 'spreads', commenceTime: START, bookmakerLastUpdate: null, outcomes: spreads(1.8, 2.05) });
+    setNow('2026-12-03T22:41:00Z');
+    await ext.insertLineSnapshot({ oddsEventId: 'odds1', sportKey: 'basketball_nba', market: 'totals', commenceTime: START, bookmakerLastUpdate: null, outcomes: [] });
+    expect(await run(ext, '2026-12-03T23:10:00Z')).toEqual({ recorded: 1, unavailable: 0 });
+    const t = (await ext.listStrategyTrades()).find((x) => x.id === trade.id)!;
+    expect(t.closingFairProb).toBeGreaterThan(0.52);
+    expect(t.clv).toBeCloseTo(t.closingFairProb! / 0.48 - 1, 10);
+  });
+
+  it('records no CLV when the sharp main line moved off the bet line', async () => {
+    const { ext, trade, setNow } = await lineSetup();
+    setNow('2026-12-03T22:40:00Z');
+    await ext.insertLineSnapshot({ oddsEventId: 'odds1', sportKey: 'basketball_nba', market: 'spreads', commenceTime: START, bookmakerLastUpdate: null, outcomes: spreads(1.9, 1.95, -4.5) });
+    expect(await run(ext, '2026-12-03T23:10:00Z')).toEqual({ recorded: 0, unavailable: 1 });
+    expect((await ext.listStrategyTrades()).find((x) => x.id === trade.id)!.clv).toBeNull();
+  });
+});

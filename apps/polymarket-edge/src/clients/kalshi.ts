@@ -20,6 +20,9 @@ export const KalshiMarketSchema = z
     price_ranges: z.array(z.object({ start: dollars, end: dollars, step: dollars }).passthrough()).nullish(),
     result: z.string().nullish(),
     settlement_value_dollars: dollars.nullish(),
+    /** Spread/total threshold; with strike_type "greater", YES means strictly above it. */
+    floor_strike: z.number().nullish(),
+    strike_type: z.string().nullish(),
   })
   .passthrough();
 
