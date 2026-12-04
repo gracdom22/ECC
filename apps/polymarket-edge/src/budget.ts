@@ -52,9 +52,9 @@ export function quotaForMonth(q: { remaining: number; at: string } | null, now: 
 }
 
 /** Spare credits buy fresher sharp prices: refresh faster when the budget can afford it. */
-export function effectiveRefreshHours(baseHours: number, minHours: number, available: number, demandSports: number): number {
+export function effectiveRefreshHours(baseHours: number, minHours: number, available: number, demandSports: number, costPerFetch = 1): number {
   if (demandSports <= 0) return baseHours;
-  const ratio = available / demandSports;
+  const ratio = available / (demandSports * costPerFetch);
   if (ratio >= 4) return Math.min(baseHours, minHours);
   if (ratio >= 2) return Math.min(baseHours, Math.max(minHours, baseHours / 2));
   return baseHours;
@@ -66,11 +66,54 @@ export interface SportDemand {
   lastFetch: string | null;
 }
 
+export interface RefreshTier {
+  /** Applies while the sport's next game starts within this many minutes. */
+  withinMin: number;
+  everyMin: number;
+}
+
+/** "30:5,120:15,360:60": refresh every 5 min inside 30 min of kickoff, every 15 inside 2 h, hourly inside 6 h. */
+export function parseRefreshTiers(raw: string): RefreshTier[] {
+  if (!raw.trim()) return [];
+  const tiers = raw.split(',').map((part) => {
+    const m = /^\s*(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)\s*$/.exec(part);
+    const tier = m ? { withinMin: Number(m[1]), everyMin: Number(m[2]) } : null;
+    if (!tier || !(tier.withinMin > 0) || !(tier.everyMin > 0)) throw new Error(`Invalid ODDS_REFRESH_TIERS entry "${part.trim()}": expected minutes-to-kickoff:refresh-minutes, e.g. 30:5`);
+    return tier;
+  });
+  return tiers.sort((a, b) => a.withinMin - b.withinMin);
+}
+
+/** Refresh interval for a sport whose next game is `minutesToStart` away; tiers can only shorten the base interval. */
+export function refreshMinutesFor(minutesToStart: number, baseMinutes: number, tiers: readonly RefreshTier[]): number {
+  if (!(minutesToStart > 0)) return baseMinutes;
+  const tier = tiers.find((t) => minutesToStart <= t.withinMin);
+  return tier ? Math.min(tier.everyMin, baseMinutes) : baseMinutes;
+}
+
+/** Scans start on a timer, so a fetch due "every 5 min" can come up a few seconds early. */
+const TIER_SLACK_MS = 60_000;
+
+export interface FetchPlanOptions {
+  tiers?: readonly RefreshTier[];
+  /** Credits one request costs: markets x regions. */
+  costPerFetch?: number;
+}
+
 /** Sports due for a refresh, soonest game first, limited to the credits available. Closing-line fetches go first. */
-export function pickSportsToFetch(demand: readonly SportDemand[], now: Date, refreshHours: number, credits: number, closing: readonly string[] = []): string[] {
-  const due = demand.filter((d) => !closing.includes(d.sportKey) && (!d.lastFetch || now.getTime() - Date.parse(d.lastFetch) >= refreshHours * 3600_000));
+export function pickSportsToFetch(demand: readonly SportDemand[], now: Date, refreshHours: number, credits: number, closing: readonly string[] = [], opts: FetchPlanOptions = {}): string[] {
+  const tiers = opts.tiers ?? [];
+  const cost = Math.max(1, opts.costPerFetch ?? 1);
+  const isDue = (d: SportDemand) => {
+    if (!d.lastFetch) return true;
+    const elapsed = now.getTime() - Date.parse(d.lastFetch);
+    if (tiers.length === 0) return elapsed >= refreshHours * 3600_000;
+    const every = refreshMinutesFor((Date.parse(d.nextStart) - now.getTime()) / 60_000, refreshHours * 60, tiers);
+    return elapsed >= every * 60_000 - TIER_SLACK_MS;
+  };
+  const due = demand.filter((d) => !closing.includes(d.sportKey) && isDue(d));
   due.sort((a, b) => Date.parse(a.nextStart) - Date.parse(b.nextStart));
-  return [...closing, ...due.map((d) => d.sportKey)].slice(0, Math.max(0, credits));
+  return [...closing, ...due.map((d) => d.sportKey)].slice(0, Math.max(0, Math.floor(credits / cost)));
 }
 
 export interface ClosingTargetLike {
