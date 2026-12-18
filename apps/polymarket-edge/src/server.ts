@@ -3,10 +3,10 @@ import { timingSafeEqual } from 'node:crypto';
 import type { AppConfig } from './config.js';
 import { breakdown, summarizeStrategy, toBetRows, type BetLike, type BreakdownRow, type StrategySummary } from './dashboard.js';
 import type { RefreshTier } from './budget.js';
-import { EXTRA_LEAGUES, LEAGUES } from './leagues.js';
+import { EXTRA_LEAGUES, LEAGUES, MINOR_LEAGUES } from './leagues.js';
 import type { Logger } from './logger.js';
 import type { OddsBudgetReport, Scanner } from './scanner.js';
-import { isEnabled, STRATEGIES } from './strategies/common.js';
+import { isEnabled, isMinorStrategy, MINOR_STRATEGIES, STRATEGIES } from './strategies/common.js';
 import type { AnyStrategyId, MakerOrderRecord, StrategyStore } from './store/strategyTypes.js';
 import type { SignalRecord, Store, TradeRecord } from './store/types.js';
 
@@ -16,6 +16,16 @@ export function escapeHtml(s: unknown): string {
 
 const usd = (x: number | null) => (x === null ? '-' : `$${x.toFixed(2)}`);
 const pct = (x: number) => `${(x * 100).toFixed(2)}%`;
+
+export interface MinorLeaguesDashboardState {
+  enabled: boolean;
+  leagues: string[];
+  startingBankroll: number;
+  maxStakeUsd: number;
+  minStakeUsd: number;
+  maxSlippage: number;
+  strategies: StrategySummary[];
+}
 
 export interface DashboardState {
   generatedAt: string;
@@ -30,8 +40,10 @@ export interface DashboardState {
   settledTrades: TradeRecord[];
   signals: SignalRecord[];
   lastCycle: Scanner['lastReport'];
-  /** Original taker first, then each extra strategy on its own virtual bankroll. */
+  /** Original taker first, then each extra strategy (and minor-league strategies when active). */
   strategies: StrategySummary[];
+  /** Minor-league $3,000 h2h-only experiment summary. */
+  minorLeagues: MinorLeaguesDashboardState;
   /** Every strategy's bets with their closing line value, newest first. */
   bets: BetLike[];
   makerOrders: MakerOrderRecord[];
@@ -55,6 +67,7 @@ export async function buildState(store: Store, scanner: Scanner, config: AppConf
   ];
   let extBets: BetLike[] = [];
   let makerOrders: MakerOrderRecord[] = [];
+  const minorSummaries: StrategySummary[] = [];
   if (strategyStore) {
     const [extTrades, orders] = await Promise.all([strategyStore.listStrategyTrades(), strategyStore.listMakerOrders({ status: 'open' })]);
     extBets = extTrades;
@@ -70,6 +83,21 @@ export async function buildState(store: Store, scanner: Scanner, config: AppConf
           restingOrders: orders.filter((o) => o.strategy === strategy),
         }),
       );
+    }
+    const hasMinorData = extTrades.some((t) => isMinorStrategy(t.strategy)) || orders.some((o) => isMinorStrategy(o.strategy));
+    if (config.minor.enabled || hasMinorData) {
+      for (const strategy of MINOR_STRATEGIES) {
+        const s = summarizeStrategy({
+          strategy,
+          enabled: isEnabled(config, strategy),
+          startingBankroll: config.minor.startingBankroll,
+          cash: await strategyStore.getStrategyCash(strategy),
+          bets: extTrades.filter((t) => t.strategy === strategy),
+          restingOrders: orders.filter((o) => o.strategy === strategy),
+        });
+        minorSummaries.push(s);
+        summaries.push(s);
+      }
     }
   }
   const b = scanner.lastReport?.oddsBudget ?? null;
@@ -87,6 +115,15 @@ export async function buildState(store: Store, scanner: Scanner, config: AppConf
     signals,
     lastCycle: scanner.lastReport,
     strategies: summaries,
+    minorLeagues: {
+      enabled: config.minor.enabled,
+      leagues: config.minor.leagues.map((l) => l.key),
+      startingBankroll: config.minor.startingBankroll,
+      maxStakeUsd: config.minor.maxStakeUsd,
+      minStakeUsd: config.minor.minStakeUsd,
+      maxSlippage: config.minor.maxSlippage,
+      strategies: minorSummaries,
+    },
     bets: toBetRows(legacyBets, extBets, 100),
     makerOrders,
     budget: b ? { ...b, monthlyBudget: config.odds.monthlyBudget, reserve: config.odds.reserve, refreshTiers: config.odds.refreshTiers } : null,
@@ -109,10 +146,14 @@ const STRATEGY_ES: Record<AnyStrategyId, string> = {
   pm_maker: 'Polymarket creador (órdenes límite)',
   kalshi_taker: 'Kalshi tomador',
   kalshi_maker: 'Kalshi creador (órdenes límite)',
+  minor_pm_taker: 'Ligas menores · Polymarket tomador (tope libro ≤1¢)',
+  minor_pm_maker: 'Ligas menores · Polymarket creador (cola realista)',
+  minor_kalshi_taker: 'Ligas menores · Kalshi tomador (tope libro ≤1¢)',
+  minor_kalshi_maker: 'Ligas menores · Kalshi creador (cola realista)',
 };
 
 const MARKET_ES: Record<string, string> = { moneyline: 'ganador', spreads: 'hándicap', totals: 'total (más/menos)' };
-const LEAGUE_NAMES: Record<string, string> = Object.fromEntries([...Object.values(LEAGUES), ...Object.values(EXTRA_LEAGUES)].map((l) => [l.key, l.name]));
+const LEAGUE_NAMES: Record<string, string> = Object.fromEntries([...Object.values(LEAGUES), ...Object.values(EXTRA_LEAGUES), ...Object.values(MINOR_LEAGUES)].map((l) => [l.key, l.name]));
 const leagueName = (key: string | null | undefined) => (key ? (LEAGUE_NAMES[key] ?? key) : '?');
 
 const signedPct = (x: number | null | undefined) => (x == null ? '-' : `${x >= 0 ? '+' : ''}${(x * 100).toFixed(2)}%`);
@@ -153,12 +194,21 @@ function breakdownRows(rows: BreakdownRow[], label: (group: string) => string): 
 const BREAKDOWN_HEAD = (what: string) =>
   `<tr><th>Estrategia</th><th>${what}</th><th>Abiertas</th><th>Cerradas</th><th>Ganadas</th><th>Apostado (cerradas)</th><th>PnL</th><th>Rendimiento</th><th>CLV medio (n)</th></tr>`;
 
+function minorLeaguesSection(m: MinorLeaguesDashboardState): string {
+  if (!m.enabled && m.strategies.length === 0) return '';
+  const leaguesLabel = m.leagues.length > 0 ? m.leagues.map(leagueName).join(', ') : 'ninguna';
+  const slipCents = (m.maxSlippage * 100).toFixed(0);
+  return `<h2>Experimento ligas menores (solo h2h)</h2>
+<small>Banca inicial independiente de ${usd(m.startingBankroll)} por estrategia | Tope por apuesta: ${usd(m.maxStakeUsd)} o profundidad real ≤${slipCents}¢ (mín. ${usd(m.minStakeUsd)}) | Creadores con cola realista (solo llenan al cruzar por debajo del límite o agotar la cola visible + tamaño). Ligas: ${escapeHtml(leaguesLabel)}.</small>
+<table><tr><th>Estrategia</th><th>Activa</th><th>Efectivo</th><th>En juego</th><th>Reservado en órdenes</th><th>Patrimonio</th><th>Ganadas / perdidas</th><th>Apostado (cerradas)</th><th>PnL</th><th>Rendimiento</th><th>CLV medio (n)</th></tr>${strategyRows(m.strategies)}</table>`;
+}
+
 function orderRows(orders: MakerOrderRecord[]): string {
   if (orders.length === 0) return `<tr><td colspan="8">Ninguna abierta</td></tr>`;
   return orders
     .map(
       (o) => `<tr><td>${when(o.placedAt)}</td><td>${escapeHtml(STRATEGY_ES[o.strategy])}</td><td>${escapeHtml(o.question)}</td><td>${escapeHtml(o.selection)}</td>
-<td>${o.limitPrice.toFixed(3)}</td><td>${o.filledShares} / ${o.sizeShares}</td><td>${pct(o.fairProb)}</td><td>${when(o.startTime)}</td></tr>`,
+<td>${o.limitPrice.toFixed(3)}</td><td>${o.filledShares} / ${o.sizeShares}${o.fillMode === 'queue' ? ` (cola ${o.queueConsumedShares}/${o.queueAheadShares})` : ''}</td><td>${pct(o.fairProb)}</td><td>${when(o.startTime)}</td></tr>`,
     )
     .join('');
 }
@@ -209,7 +259,8 @@ Emparejados: ${c?.matched ?? 0} | Errores: ${c?.errors.length ?? 0}</p>
 ${budgetLine(s.budget)}
 <h2>Comparativa de estrategias</h2>
 <small>Cada estrategia tiene su propia banca virtual. CLV = probabilidad justa de Pinnacle al cierre / precio pagado - 1: si es positivo de forma sostenida, la ventaja es real.</small>
-<table><tr><th>Estrategia</th><th>Activa</th><th>Efectivo</th><th>En juego</th><th>Reservado en órdenes</th><th>Patrimonio</th><th>Ganadas / perdidas</th><th>Apostado (cerradas)</th><th>PnL</th><th>Rendimiento</th><th>CLV medio (n)</th></tr>${strategyRows(s.strategies)}</table>
+<table><tr><th>Estrategia</th><th>Activa</th><th>Efectivo</th><th>En juego</th><th>Reservado en órdenes</th><th>Patrimonio</th><th>Ganadas / perdidas</th><th>Apostado (cerradas)</th><th>PnL</th><th>Rendimiento</th><th>CLV medio (n)</th></tr>${strategyRows(s.strategies.filter((r) => r.strategy === 'pm_taker' || !isMinorStrategy(r.strategy)))}</table>
+${minorLeaguesSection(s.minorLeagues)}
 <h2>Resultados por tipo de mercado</h2><small>Ganador = moneyline; hándicap = spread; total = más/menos puntos o goles.</small>
 <table>${BREAKDOWN_HEAD('Tipo de mercado')}${breakdownRows(s.byMarketType, (g) => MARKET_ES[g] ?? g)}</table>
 <h2>Resultados por liga</h2><table>${BREAKDOWN_HEAD('Liga')}${breakdownRows(s.byLeague, leagueName)}</table>

@@ -64,6 +64,8 @@ export interface SportDemand {
   sportKey: string;
   nextStart: string;
   lastFetch: string | null;
+  /** Credits one request costs for this sport (defaults to opts.costPerFetch ?? 1). */
+  cost?: number;
 }
 
 export interface RefreshTier {
@@ -98,12 +100,16 @@ export interface FetchPlanOptions {
   tiers?: readonly RefreshTier[];
   /** Credits one request costs: markets x regions. */
   costPerFetch?: number;
+  /** Optional per-sport credit costs (overrides costPerFetch when present). */
+  costBySport?: ReadonlyMap<string, number>;
 }
 
 /** Sports due for a refresh, soonest game first, limited to the credits available. Closing-line fetches go first. */
 export function pickSportsToFetch(demand: readonly SportDemand[], now: Date, refreshHours: number, credits: number, closing: readonly string[] = [], opts: FetchPlanOptions = {}): string[] {
   const tiers = opts.tiers ?? [];
-  const cost = Math.max(1, opts.costPerFetch ?? 1);
+  const defaultCost = Math.max(1, opts.costPerFetch ?? 1);
+  const demandCost = new Map(demand.filter((d) => d.cost !== undefined).map((d) => [d.sportKey, Math.max(1, d.cost!)]));
+  const costOf = (sportKey: string) => Math.max(1, opts.costBySport?.get(sportKey) ?? demandCost.get(sportKey) ?? defaultCost);
   const isDue = (d: SportDemand) => {
     if (!d.lastFetch) return true;
     const elapsed = now.getTime() - Date.parse(d.lastFetch);
@@ -113,7 +119,15 @@ export function pickSportsToFetch(demand: readonly SportDemand[], now: Date, ref
   };
   const due = demand.filter((d) => !closing.includes(d.sportKey) && isDue(d));
   due.sort((a, b) => Date.parse(a.nextStart) - Date.parse(b.nextStart));
-  return [...closing, ...due.map((d) => d.sportKey)].slice(0, Math.max(0, Math.floor(credits / cost)));
+  const picked: string[] = [];
+  let spent = 0;
+  for (const sportKey of [...closing, ...due.map((d) => d.sportKey)]) {
+    const c = costOf(sportKey);
+    if (spent + c > credits) continue;
+    picked.push(sportKey);
+    spent += c;
+  }
+  return picked;
 }
 
 export interface ClosingTargetLike {

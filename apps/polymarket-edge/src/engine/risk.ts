@@ -5,6 +5,8 @@ export interface TradeLike {
   createdAt: string;
   settledAt: string | null;
   pnl: number | null;
+  /** Set to false for unfilled resting maker orders so they reserve exposure without starving daily trade caps. */
+  countTowardDailyCap?: boolean;
 }
 
 export interface RiskLimits {
@@ -52,7 +54,7 @@ export function buildRiskState(cash: number, trades: readonly TradeLike[], start
     equity: cash + openExposure,
     peakEquity: peak,
     realizedToday,
-    tradesToday: trades.filter((t) => utcDay(t.createdAt) === today).length,
+    tradesToday: trades.filter((t) => t.countTowardDailyCap !== false && utcDay(t.createdAt) === today).length,
     openEventIds: new Set(open.map((t) => t.eventId)),
     tradedEventIds: new Set(trades.map((t) => t.eventId)),
   };
@@ -83,12 +85,12 @@ export function checkRisk(state: RiskState, eventId: string, limits: RiskLimits)
 }
 
 /** Records a newly opened position so later candidates in the same cycle see it. */
-export function applyOpen(state: RiskState, eventId: string, cost: number): RiskState {
+export function applyOpen(state: RiskState, eventId: string, cost: number, opts: { countTrade?: boolean } = {}): RiskState {
   return {
     ...state,
     cash: state.cash - cost,
     openExposure: state.openExposure + cost,
-    tradesToday: state.tradesToday + 1,
+    tradesToday: state.tradesToday + (opts.countTrade === false ? 0 : 1),
     openEventIds: new Set([...state.openEventIds, eventId]),
     tradedEventIds: new Set([...state.tradedEventIds, eventId]),
   };

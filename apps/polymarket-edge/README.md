@@ -112,6 +112,31 @@ Consumo esperado, simulado con el calendario real de Polymarket del 4 al 7 de di
 
 Sin `LINE_MARKETS_ENABLED`, cada consulta cuesta 1 crédito y el consumo baja a un tercio.
 
+## Experimento de ligas menores (solo `h2h`, banca de 3.000 $)
+
+Apagado por defecto (`MINOR_LEAGUES_ENABLED=false`). Permite evaluar en papel las 9 ligas menores de fútbol con mejor liquidez (`championship,turkey,scotland,aleague,saudi,bundesliga2,eredivisie,laliga2,primeira`) más opcionalmente `wncaab`, sin tocar `pm_taker` ni las otras estrategias de 1.000 $:
+
+- **Solo `h2h` (1 crédito/llamada):** aunque `LINE_MARKETS_ENABLED=true` esté activo para las ligas principales, las ligas menores nunca piden spreads ni totales. Las 9 ligas de fútbol consumen ~68 créditos/día (~1.700 en 25 días); con `wncaab` se añaden ~38 créditos/día (~950 en 25 días).
+- **Cuatro estrategias independientes con banca virtual de 3.000 $ cada una:** `minor_pm_taker`, `minor_pm_maker`, `minor_kalshi_taker` y `minor_kalshi_maker`.
+- **Tope real de profundidad del libro (≤1¢):** cada apuesta se limita a `min(Kelly, 60 $ [2 % de 3.000 $], profundidad real en USD a ≤1¢ del mejor precio)` y se descarta si la profundidad utilizable baja de `10 $`.
+- **Simulador maker realista (sin llenados fantasma):** las órdenes límite de `minor_pm_maker` y `minor_kalshi_maker` registran la profundidad de cola visible a su precio al colocarse (`queue_ahead_shares`) y solo se llenan cuando el precio cruza *estrictamente por debajo* del límite o el volumen acumulado al precio del límite iguala o supera `cola + nuestro tamaño`. Además, al llenarse anotan la `fair_prob` fresca de ese instante y sus órdenes abiertas no consumen el tope diario de operaciones.
+
+Variables de entorno para activarlo en Railway (tras aplicar `supabase/migrations/20261218090000_minor_leagues.sql`):
+
+| Variable | Valor recomendado |
+|---|---|
+| `MINOR_LEAGUES_ENABLED` | `true` |
+| `MINOR_LEAGUES` | `championship,turkey,scotland,aleague,saudi,bundesliga2,eredivisie,laliga2,primeira` (opcional: añadir `,wncaab`) |
+| `MINOR_BANKROLL_START` | `3000` |
+| `MINOR_MAX_STAKE_PCT` | `0.02` |
+| `MINOR_MAX_STAKE_USD` | `60` |
+| `MINOR_MIN_STAKE_USD` | `10` |
+| `MINOR_MAX_SLIPPAGE` | `0.01` |
+| `STRATEGY_MINOR_PM_TAKER_ENABLED` | `true` |
+| `STRATEGY_MINOR_PM_MAKER_ENABLED` | `true` |
+| `STRATEGY_MINOR_KALSHI_TAKER_ENABLED` | `true` |
+| `STRATEGY_MINOR_KALSHI_MAKER_ENABLED` | `true` |
+
 ## Base de datos (Supabase)
 
 Las migraciones están en `supabase/migrations/` y solo añaden cosas (nunca borran ni cambian lo que ya hay). Tablas:

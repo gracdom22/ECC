@@ -4,22 +4,41 @@ import { gateQuote, planTrade, quoteFromBook, type Quote } from '../engine/signa
 import { allTokens, fairKeyFor, strategyFairProb } from '../lines/fair.js';
 import { computeEdge } from '../math/edge.js';
 import type { OrderBook, PmToken } from '../types.js';
-import { fairBooks, isEnabled, marketFields, roundFeeUp, round2, strategyRisk, type MatchedGame, type StrategyContext, type VenueApi } from './common.js';
+import {
+  fairBooks,
+  isEnabled,
+  isMinorStrategy,
+  marketFields,
+  roundFeeUp,
+  round2,
+  strategyRisk,
+  strategyRiskLimits,
+  strategySizing,
+  type MatchedGame,
+  type StrategyContext,
+  type VenueApi,
+} from './common.js';
+
+export type TakerStrategy = 'kalshi_taker' | 'pm_taker_plus' | 'minor_pm_taker' | 'minor_kalshi_taker';
 
 /**
  * Same rules as the original Polymarket taker (gates, Kelly, circuit breakers), booked on the
- * strategy's own bankroll: on Kalshi, or on Polymarket over spreads, totals and extra leagues.
- * Still one position per game, on whichever market type shows the best edge.
+ * strategy's own bankroll: on Kalshi, or on Polymarket over spreads, totals and extra/minor leagues.
+ * Minor-league takers cap every stake to usable orderbook depth within <= 1 cent of bestAsk.
  */
 export async function runTaker(
   ctx: StrategyContext,
   venue: VenueApi,
-  strategy: 'kalshi_taker' | 'pm_taker_plus',
+  strategy: TakerStrategy,
   games: readonly MatchedGame[],
   include: (token: PmToken) => boolean = () => true,
 ): Promise<void> {
   if (!isEnabled(ctx.config, strategy)) return;
   const { config, store, logger } = ctx;
+  const minor = isMinorStrategy(strategy);
+  const stratCfg = { ...config.strategy, sizing: strategySizing(config, strategy) };
+  const riskLimits = strategyRiskLimits(config, strategy);
+  const planOpts = minor ? { maxSlippage: config.minor.maxSlippage } : {};
   let risk = await strategyRisk(ctx, strategy);
   for (const { match, snapshotId } of games) {
     const fair = fairBooks(ctx, match);
@@ -38,9 +57,9 @@ export async function runTaker(
     for (const { token, fairProb, quote, book } of quotes) {
       const game = match.game;
       const selection = selectionLabel(game, token);
-      const gate = gateQuote(quote, token, { now: ctx.now(), gameStart: game.startTime, bookmakerLastUpdate: match.odds.bookmakerLastUpdate }, config.strategy);
-      const decision = checkRisk(risk, game.eventId, config.risk);
-      const plan = gate ? null : planTrade(fairProb, quote, token, book, risk.equity, decision, config.strategy);
+      const gate = gateQuote(quote, token, { now: ctx.now(), gameStart: game.startTime, bookmakerLastUpdate: match.odds.bookmakerLastUpdate }, stratCfg);
+      const decision = checkRisk(risk, game.eventId, riskLimits);
+      const plan = gate ? null : planTrade(fairProb, quote, token, book, risk.equity, decision, stratCfg, planOpts);
       const status = gate?.status ?? plan!.status;
       const reason = gate?.reason ?? (plan && plan.status !== 'traded' ? plan.reason : null);
       const signalId = await store.insertStrategySignal({

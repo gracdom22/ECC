@@ -208,7 +208,17 @@ export class MemoryStrategyStore implements StrategyStore {
 
   async insertMakerOrder(o: NewMakerOrder): Promise<MakerOrderRecord> {
     if (this.orders.some((x) => x.status === 'open' && x.strategy === o.strategy && x.eventId === o.eventId)) throw new Error(`${o.strategy} already has an open order on ${o.eventId}`);
-    const order: MakerOrderRecord = { ...o, id: this.nextId(), filledShares: 0, status: 'open', cancelReason: null, closedAt: null };
+    const order: MakerOrderRecord = {
+      ...o,
+      id: this.nextId(),
+      filledShares: 0,
+      fillMode: o.fillMode ?? 'touch',
+      queueAheadShares: o.queueAheadShares ?? 0,
+      queueConsumedShares: 0,
+      status: 'open',
+      cancelReason: null,
+      closedAt: null,
+    };
     this.orders.push(order);
     return order;
   }
