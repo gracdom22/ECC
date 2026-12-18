@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { parseRefreshTiers, type RefreshTier } from './budget.js';
-import { resolveExtraLeagues, resolveLeagues, type League } from './leagues.js';
+import { DEFAULT_MINOR_LEAGUE_KEYS, resolveExtraLeagues, resolveLeagues, resolveMinorLeagues, type League } from './leagues.js';
 import type { StrategyConfig } from './engine/signals.js';
 import type { RiskLimits } from './engine/risk.js';
 
@@ -63,6 +63,18 @@ const EnvSchema = z.object({
   STRATEGY_BANKROLL_START: num(1000, 1, 1_000_000),
   MAKER_MAX_BELOW_BID: num(0.02, 0, 1),
 
+  MINOR_LEAGUES_ENABLED: bool,
+  MINOR_LEAGUES: z.string().default(DEFAULT_MINOR_LEAGUE_KEYS.join(',')),
+  MINOR_BANKROLL_START: num(3000, 1, 1_000_000),
+  MINOR_MAX_STAKE_PCT: num(0.02, 0, 0.5),
+  MINOR_MAX_STAKE_USD: num(60, 0, 1_000_000),
+  MINOR_MIN_STAKE_USD: num(10, 0, 1_000_000),
+  MINOR_MAX_SLIPPAGE: num(0.01, 0, 0.1),
+  STRATEGY_MINOR_PM_TAKER_ENABLED: bool,
+  STRATEGY_MINOR_PM_MAKER_ENABLED: bool,
+  STRATEGY_MINOR_KALSHI_TAKER_ENABLED: bool,
+  STRATEGY_MINOR_KALSHI_MAKER_ENABLED: bool,
+
   DASHBOARD_PASSWORD: optionalSecret,
 });
 
@@ -105,6 +117,20 @@ export interface AppConfig {
     /** Highest push chance assumed when pricing a whole-number spread or total. */
     pushProbMax: number;
   };
+  /** Minor-league h2h-only paper-trading experiment ($3,000 virtual bankroll, depth-capped, queue-aware fills). */
+  minor: {
+    enabled: boolean;
+    leagues: League[];
+    startingBankroll: number;
+    maxStakePct: number;
+    maxStakeUsd: number;
+    minStakeUsd: number;
+    maxSlippage: number;
+    pmTaker: boolean;
+    pmMaker: boolean;
+    kalshiTaker: boolean;
+    kalshiMaker: boolean;
+  };
   dashboardPassword?: string;
 }
 
@@ -116,10 +142,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   }
   const e = parsed.data;
   const leagues = resolveLeagues(e.LEAGUES.split(',').filter((s) => s.trim()));
+  const extraLeagues = resolveExtraLeagues(e.EXTRA_LEAGUES.split(',').filter((s) => s.trim())).filter((x) => !leagues.some((l) => l.key === x.key));
+  const minorEnabled = e.MINOR_LEAGUES_ENABLED ?? false;
+  const minorLeagues = minorEnabled
+    ? resolveMinorLeagues(e.MINOR_LEAGUES.split(',').filter((s) => s.trim())).filter((x) => !leagues.some((l) => l.key === x.key) && !extraLeagues.some((l) => l.key === x.key))
+    : [];
   return {
     port: e.PORT,
     leagues,
-    extraLeagues: resolveExtraLeagues(e.EXTRA_LEAGUES.split(',').filter((s) => s.trim())).filter((x) => !leagues.some((l) => l.key === x.key)),
+    extraLeagues,
     scanIntervalMin: e.SCAN_INTERVAL_MIN,
     polyLookaheadHours: e.POLY_LOOKAHEAD_HOURS,
     odds: {
@@ -168,6 +199,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       startingBankroll: e.STRATEGY_BANKROLL_START,
       makerMaxBelowBid: e.MAKER_MAX_BELOW_BID,
       pushProbMax: e.PUSH_PROB_MAX,
+    },
+    minor: {
+      enabled: minorEnabled,
+      leagues: minorLeagues,
+      startingBankroll: e.MINOR_BANKROLL_START,
+      maxStakePct: e.MINOR_MAX_STAKE_PCT,
+      maxStakeUsd: e.MINOR_MAX_STAKE_USD,
+      minStakeUsd: e.MINOR_MIN_STAKE_USD,
+      maxSlippage: e.MINOR_MAX_SLIPPAGE,
+      pmTaker: minorEnabled && (e.STRATEGY_MINOR_PM_TAKER_ENABLED ?? true),
+      pmMaker: minorEnabled && (e.STRATEGY_MINOR_PM_MAKER_ENABLED ?? true),
+      kalshiTaker: minorEnabled && (e.STRATEGY_MINOR_KALSHI_TAKER_ENABLED ?? true),
+      kalshiMaker: minorEnabled && (e.STRATEGY_MINOR_KALSHI_MAKER_ENABLED ?? true),
     },
     dashboardPassword: e.DASHBOARD_PASSWORD,
   };

@@ -38,6 +38,46 @@ export const EXTRA_LEAGUES: Record<string, League> = {
   euroleague: { key: 'euroleague', name: 'EuroLeague', polymarketSeriesId: '10371', oddsSportKey: 'basketball_euroleague', threeWay: false, kalshiSeries: 'KXEUROLEAGUEGAME' },
 };
 
+/**
+ * Minor leagues for the $3,000 h2h-only paper-trading experiment (MINOR_LEAGUES).
+ * Verified live against Polymarket Gamma (/sports), Kalshi (/series), and The Odds API v4.
+ * Intentionally omits kalshiSpreadSeries/kalshiTotalSeries: h2h only (1 credit/call).
+ */
+export const MINOR_LEAGUES: Record<string, League> = {
+  championship: { key: 'championship', name: 'EFL Championship', polymarketSeriesId: '10355', oddsSportKey: 'soccer_efl_champ', threeWay: true, kalshiSeries: 'KXEFLCHAMPIONSHIPGAME' },
+  turkey: { key: 'turkey', name: 'Turkey Süper Lig', polymarketSeriesId: '10292', oddsSportKey: 'soccer_turkey_super_league', threeWay: true, kalshiSeries: 'KXSUPERLIGGAME' },
+  scotland: { key: 'scotland', name: 'Scottish Premiership', polymarketSeriesId: '10674', oddsSportKey: 'soccer_spl', threeWay: true, kalshiSeries: 'KXSCOTTISHPREMGAME' },
+  aleague: { key: 'aleague', name: 'A-League', polymarketSeriesId: '10438', oddsSportKey: 'soccer_australia_aleague', threeWay: true, kalshiSeries: 'KXALEAGUEGAME' },
+  saudi: { key: 'saudi', name: 'Saudi Pro League', polymarketSeriesId: '10361', oddsSportKey: 'soccer_saudi_arabia_pro_league', threeWay: true, kalshiSeries: 'KXSAUDIPLGAME' },
+  bundesliga2: { key: 'bundesliga2', name: 'Bundesliga 2', polymarketSeriesId: '10670', oddsSportKey: 'soccer_germany_bundesliga2', threeWay: true, kalshiSeries: 'KXBUNDESLIGA2GAME' },
+  eredivisie: { key: 'eredivisie', name: 'Eredivisie', polymarketSeriesId: '10286', oddsSportKey: 'soccer_netherlands_eredivisie', threeWay: true, kalshiSeries: 'KXEREDIVISIEGAME' },
+  laliga2: { key: 'laliga2', name: 'LaLiga 2', polymarketSeriesId: '10672', oddsSportKey: 'soccer_spain_segunda_division', threeWay: true, kalshiSeries: 'KXLALIGA2GAME' },
+  primeira: { key: 'primeira', name: 'Primeira Liga', polymarketSeriesId: '10330', oddsSportKey: 'soccer_portugal_primeira_liga', threeWay: true, kalshiSeries: 'KXLIGAPORTUGALGAME' },
+  wncaab: { key: 'wncaab', name: "NCAA Women's Basketball", polymarketSeriesId: '10471', oddsSportKey: 'basketball_wncaab', threeWay: false, kalshiSeries: 'KXNCAAWBGAME' },
+};
+
+export const DEFAULT_MINOR_LEAGUE_KEYS: readonly string[] = [
+  'championship',
+  'turkey',
+  'scotland',
+  'aleague',
+  'saudi',
+  'bundesliga2',
+  'eredivisie',
+  'laliga2',
+  'primeira',
+];
+
+export function resolveMinorLeagues(keys: readonly string[]): League[] {
+  const out: League[] = [];
+  for (const k of keys) {
+    const league = MINOR_LEAGUES[k.trim().toLowerCase()];
+    if (!league) throw new Error(`Unknown minor league "${k}". Valid: ${Object.keys(MINOR_LEAGUES).join(', ')}`);
+    if (!out.includes(league)) out.push(league);
+  }
+  return out;
+}
+
 export function resolveExtraLeagues(keys: readonly string[]): League[] {
   const out: League[] = [];
   for (const k of keys) {

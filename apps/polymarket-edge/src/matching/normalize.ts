@@ -38,6 +38,8 @@ const NAME_ALIASES: Record<string, string> = {
 
 export function normalizeTeamName(name: string): string {
   const base = name
+    .replace(/ı/g, 'i')
+    .replace(/İ/g, 'i')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()

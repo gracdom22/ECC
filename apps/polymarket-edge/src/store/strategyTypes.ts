@@ -1,9 +1,12 @@
+import type { MakerFillMode } from '../engine/maker.js';
 import type { Settlement } from '../engine/settle.js';
 import type { SignalStatus } from '../engine/signals.js';
 import type { BookOutcome, LineMarket, LineOutcome, MarketType } from '../types.js';
 
+/** Minor-league $3,000 experiment strategies (h2h-only, depth-capped, queue-aware maker fills). */
+export type MinorStrategyId = 'minor_pm_taker' | 'minor_pm_maker' | 'minor_kalshi_taker' | 'minor_kalshi_maker';
 /** New strategies, each with its own virtual bankroll. The original taker lives in the legacy tables as `pm_taker`. */
-export type StrategyId = 'pm_taker_plus' | 'pm_maker' | 'kalshi_taker' | 'kalshi_maker';
+export type StrategyId = 'pm_taker_plus' | 'pm_maker' | 'kalshi_taker' | 'kalshi_maker' | MinorStrategyId;
 export type AnyStrategyId = 'pm_taker' | StrategyId;
 export type Venue = 'polymarket' | 'kalshi';
 
@@ -13,6 +16,10 @@ export const STRATEGY_VENUE: Record<AnyStrategyId, Venue> = {
   pm_maker: 'polymarket',
   kalshi_taker: 'kalshi',
   kalshi_maker: 'kalshi',
+  minor_pm_taker: 'polymarket',
+  minor_pm_maker: 'polymarket',
+  minor_kalshi_taker: 'kalshi',
+  minor_kalshi_maker: 'kalshi',
 };
 
 export interface SnapshotRecord {
@@ -136,7 +143,7 @@ export interface StrategyTradeRecord extends NewStrategyTrade {
 }
 
 export interface NewMakerOrder extends SharpRef {
-  strategy: Extract<StrategyId, 'pm_maker' | 'kalshi_maker'>;
+  strategy: Extract<StrategyId, 'pm_maker' | 'kalshi_maker' | 'minor_pm_maker' | 'minor_kalshi_maker'>;
   venue: Venue;
   signalId: string | null;
   eventId: string;
@@ -158,17 +165,26 @@ export interface NewMakerOrder extends SharpRef {
   placedAt: string;
   /** Epoch seconds of the newest public print already accounted for. */
   lastPrintTs: number;
+  /** Fill rule: 'touch' for legacy maker strategies, 'queue' for queue-aware minor-league makers. */
+  fillMode?: MakerFillMode;
+  /** Resting bid shares ahead of our order at limitPrice when placed (used in 'queue' mode). */
+  queueAheadShares?: number;
 }
 
 export interface MakerOrderRecord extends NewMakerOrder {
   id: string;
   filledShares: number;
+  fillMode: MakerFillMode;
+  queueAheadShares: number;
+  queueConsumedShares: number;
   status: 'open' | 'filled' | 'cancelled';
   cancelReason: string | null;
   closedAt: string | null;
 }
 
-export type MakerOrderPatch = Partial<Pick<MakerOrderRecord, 'filledShares' | 'lastPrintTs' | 'status' | 'cancelReason' | 'closedAt' | 'fairProb' | 'oddsSnapshotId'>>;
+export type MakerOrderPatch = Partial<
+  Pick<MakerOrderRecord, 'filledShares' | 'lastPrintTs' | 'queueConsumedShares' | 'status' | 'cancelReason' | 'closedAt' | 'fairProb' | 'oddsSnapshotId'>
+>;
 
 export interface NewLineSnapshot {
   oddsEventId: string;

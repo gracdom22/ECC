@@ -157,6 +157,9 @@ function toOrder(r: Row): MakerOrderRecord {
     line: nOrNull(r.line),
     placedAt: String(r.placed_at),
     lastPrintTs: n(r.last_print_ts),
+    fillMode: r.fill_mode === 'queue' ? 'queue' : 'touch',
+    queueAheadShares: r.queue_ahead_shares == null ? 0 : n(r.queue_ahead_shares),
+    queueConsumedShares: r.queue_consumed_shares == null ? 0 : n(r.queue_consumed_shares),
     status: r.status as MakerOrderRecord['status'],
     cancelReason: sOrNull(r.cancel_reason),
     closedAt: sOrNull(r.closed_at),
@@ -433,6 +436,7 @@ export class SupabaseStrategyStore implements StrategyStore {
           line: o.line,
           placed_at: o.placedAt,
           last_print_ts: o.lastPrintTs,
+          ...(o.fillMode === 'queue' ? { fill_mode: o.fillMode, queue_ahead_shares: o.queueAheadShares ?? 0, queue_consumed_shares: 0 } : {}),
         })
         .select('*'),
       'insert maker_orders',
@@ -444,6 +448,7 @@ export class SupabaseStrategyStore implements StrategyStore {
     const row: Row = {};
     if (patch.filledShares !== undefined) row.filled_shares = patch.filledShares;
     if (patch.lastPrintTs !== undefined) row.last_print_ts = patch.lastPrintTs;
+    if (patch.queueConsumedShares !== undefined) row.queue_consumed_shares = patch.queueConsumedShares;
     if (patch.status !== undefined) row.status = patch.status;
     if (patch.cancelReason !== undefined) row.cancel_reason = patch.cancelReason;
     if (patch.closedAt !== undefined) row.closed_at = patch.closedAt;

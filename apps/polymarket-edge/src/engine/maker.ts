@@ -1,6 +1,8 @@
 import { feePerShare, NO_FEES } from '../math/edge.js';
-import type { PmToken } from '../types.js';
+import type { OrderLevel, PmToken } from '../types.js';
 import type { SignalStatus } from './signals.js';
+
+export type MakerFillMode = 'touch' | 'queue';
 
 export interface MakerConfig {
   minEdge: number;
@@ -88,6 +90,65 @@ export function applyPrints(
   const added = roundPrice(Math.min(Math.max(0, order.sizeShares - order.filledShares), traded));
   const lastPrintTs = fresh.reduce((m, p) => Math.max(m, p.ts), order.lastPrintTs);
   return { filledShares: roundPrice(order.filledShares + added), lastPrintTs, added };
+}
+
+export interface QueuePrintOrder {
+  limitPrice: number;
+  sizeShares: number;
+  filledShares: number;
+  lastPrintTs: number;
+  queueAheadShares: number;
+  queueConsumedShares: number;
+}
+
+export interface QueuePrintResult {
+  filledShares: number;
+  lastPrintTs: number;
+  added: number;
+  queueConsumedShares: number;
+  fillReason: 'price_through' | 'queue_depleted' | null;
+}
+
+/** Resting bid shares already queued at `limitPrice` when our order joins the book (0 if we improve best bid). */
+export function queueAheadAtPrice(bids: readonly OrderLevel[], limitPrice: number): number {
+  return roundPrice(bids.filter((l) => Math.abs(l.price - limitPrice) <= EPS && l.size > 0).reduce((s, l) => s + l.size, 0));
+}
+
+/**
+ * Realistic queue-aware maker fill rule:
+ * - Strict price-through (`printPrice < limitPrice`): entire resting queue at `limitPrice` was swept -> full fill.
+ * - At-price prints (`printPrice == limitPrice`): accumulate volume against `queueAheadShares`; only fill once
+ *   cumulative volume at `limitPrice` reaches `queueAheadShares + sizeShares`.
+ * Never fills on a shallow first touch at `best_bid` when resting depth sits ahead of us.
+ */
+export function applyPrintsQueue(order: QueuePrintOrder, prints: readonly Print[], untilTs: number): QueuePrintResult {
+  const fresh = prints.filter((p) => p.ts > order.lastPrintTs && p.ts <= untilTs).sort((a, b) => a.ts - b.ts);
+  let queueConsumed = order.queueConsumedShares;
+  let filled = order.filledShares;
+  let lastPrintTs = order.lastPrintTs;
+  let fillReason: QueuePrintResult['fillReason'] = null;
+  for (const p of fresh) {
+    lastPrintTs = Math.max(lastPrintTs, p.ts);
+    if (filled >= order.sizeShares - EPS) continue;
+    if (p.price < order.limitPrice - EPS) {
+      queueConsumed = Math.max(queueConsumed, order.queueAheadShares);
+      filled = order.sizeShares;
+      fillReason = 'price_through';
+    } else if (Math.abs(p.price - order.limitPrice) <= EPS) {
+      queueConsumed = roundPrice(queueConsumed + p.size);
+      if (queueConsumed >= order.queueAheadShares + order.sizeShares - EPS) {
+        filled = order.sizeShares;
+        fillReason = 'queue_depleted';
+      }
+    }
+  }
+  return {
+    filledShares: roundPrice(filled),
+    lastPrintTs,
+    added: roundPrice(filled - order.filledShares),
+    queueConsumedShares: roundPrice(queueConsumed),
+    fillReason,
+  };
 }
 
 /** After a fresh sharp price: keep the order, move it (only if untouched), or pull it. */

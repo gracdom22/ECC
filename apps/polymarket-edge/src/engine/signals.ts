@@ -3,7 +3,7 @@ import { computeEdge, type EdgeResult } from '../math/edge.js';
 import { sizeStake, type SizingLimits } from '../math/kelly.js';
 import { selectionFairProb, type GameMatch } from '../matching/match.js';
 import type { OrderBook, PmToken } from '../types.js';
-import { simulateBuy, type SimulatedFill } from './fill.js';
+import { askDepthWithin, simulateBuy, type SimulatedFill } from './fill.js';
 import type { RiskDecision } from './risk.js';
 
 export interface StrategyConfig {
@@ -95,12 +95,41 @@ export type TradePlan =
   | { status: 'traded'; stake: number; fullKelly: number; fill: SimulatedFill; evAtFill: number }
   | { status: 'risk_blocked' | 'insufficient_liquidity'; reason: string; fullKelly: number; stake: number };
 
-export function planTrade(fairProb: number, q: Quote, token: PmToken, book: OrderBook, equity: number, risk: RiskDecision, cfg: StrategyConfig): TradePlan {
-  const sizing = sizeStake({ fairProb, cost: q.edge.cost, bankroll: equity, available: risk.available }, cfg.sizing);
+export interface PlanTradeOptions {
+  /** Max slippage above bestAsk (e.g. 0.01 = 1 cent). Caps stake to usable book depth within this window. */
+  maxSlippage?: number;
+}
+
+export function planTrade(
+  fairProb: number,
+  q: Quote,
+  token: PmToken,
+  book: OrderBook,
+  equity: number,
+  risk: RiskDecision,
+  cfg: StrategyConfig,
+  opts: PlanTradeOptions = {},
+): TradePlan {
+  const maxCostPerShare = fairProb / (1 + cfg.minEdge);
+  const maxPrice = opts.maxSlippage !== undefined ? q.bestAsk + opts.maxSlippage : 1;
+  let available = risk.available;
+  if (opts.maxSlippage !== undefined) {
+    const usableDepth = askDepthWithin(book.asks, token.fees, opts.maxSlippage, maxCostPerShare);
+    if (usableDepth < cfg.sizing.minStakeUsd) {
+      const sizing = sizeStake({ fairProb, cost: q.edge.cost, bankroll: equity, available: 0 }, cfg.sizing);
+      return {
+        status: 'insufficient_liquidity',
+        reason: `usable depth $${usableDepth.toFixed(2)} within <=${(opts.maxSlippage * 100).toFixed(0)}c below min $${cfg.sizing.minStakeUsd}`,
+        fullKelly: sizing.fullKelly,
+        stake: 0,
+      };
+    }
+    available = Math.min(available, usableDepth);
+  }
+  const sizing = sizeStake({ fairProb, cost: q.edge.cost, bankroll: equity, available }, cfg.sizing);
   if (!risk.ok) return { status: 'risk_blocked', reason: risk.reason ?? 'risk limits', fullKelly: sizing.fullKelly, stake: 0 };
   if (sizing.stake <= 0) return { status: 'insufficient_liquidity', reason: `stake below minimum (${sizing.cappedBy})`, fullKelly: sizing.fullKelly, stake: 0 };
-  const maxCostPerShare = fairProb / (1 + cfg.minEdge);
-  const fill = simulateBuy(book.asks, sizing.stake, token.fees, maxCostPerShare);
+  const fill = simulateBuy(book.asks, sizing.stake, token.fees, maxCostPerShare, maxPrice);
   if (!fill || fill.cost < cfg.sizing.minStakeUsd) {
     return { status: 'insufficient_liquidity', reason: 'not enough depth at +EV prices', fullKelly: sizing.fullKelly, stake: sizing.stake };
   }

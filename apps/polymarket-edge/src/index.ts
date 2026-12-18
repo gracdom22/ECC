@@ -35,9 +35,22 @@ async function main(): Promise<void> {
 
   logger.info('starting polymarket-edge (PAPER TRADING ONLY, no real orders)', {
     leagues: config.leagues.map((l) => l.key),
+    extraLeagues: config.extraLeagues.map((l) => l.key),
+    minorLeagues: config.minor.leagues.map((l) => l.key),
     persistence: store.kind,
     paperTradingEnabled: config.strategy.paperTradingEnabled,
     strategies: config.strategies,
+    minor: {
+      enabled: config.minor.enabled,
+      startingBankroll: config.minor.startingBankroll,
+      maxStakeUsd: config.minor.maxStakeUsd,
+      minStakeUsd: config.minor.minStakeUsd,
+      maxSlippage: config.minor.maxSlippage,
+      pmTaker: config.minor.pmTaker,
+      pmMaker: config.minor.pmMaker,
+      kalshiTaker: config.minor.kalshiTaker,
+      kalshiMaker: config.minor.kalshiMaker,
+    },
     scanIntervalMin: config.scanIntervalMin,
   });
 

@@ -1,14 +1,38 @@
 import type { AppConfig } from '../config.js';
 import type { Print } from '../engine/maker.js';
-import { buildRiskState, type RiskState, type TradeLike } from '../engine/risk.js';
+import { buildRiskState, type RiskLimits, type RiskState, type TradeLike } from '../engine/risk.js';
 import type { Settlement } from '../engine/settle.js';
 import type { Logger } from '../logger.js';
+import type { SizingLimits } from '../math/kelly.js';
 import type { GameMatch } from '../matching/match.js';
-import type { StrategyId, StrategyStore, StrategyTradeRecord, Venue } from '../store/strategyTypes.js';
+import type { MinorStrategyId, StrategyId, StrategyStore, StrategyTradeRecord, Venue } from '../store/strategyTypes.js';
 import { fairBooksFor, marketTypeOf, type FairBooks } from '../lines/fair.js';
 import type { MarketType, OrderBook, PmToken } from '../types.js';
 
 export const STRATEGIES: readonly StrategyId[] = ['pm_taker_plus', 'pm_maker', 'kalshi_taker', 'kalshi_maker'];
+export const MINOR_STRATEGIES: readonly MinorStrategyId[] = ['minor_pm_taker', 'minor_pm_maker', 'minor_kalshi_taker', 'minor_kalshi_maker'];
+
+export function isMinorStrategy(s: StrategyId): s is MinorStrategyId {
+  return s.startsWith('minor_');
+}
+
+export function strategyBankroll(config: AppConfig, s: StrategyId): number {
+  return isMinorStrategy(s) ? config.minor.startingBankroll : config.strategies.startingBankroll;
+}
+
+export function strategySizing(config: AppConfig, s: StrategyId): SizingLimits {
+  if (!isMinorStrategy(s)) return config.strategy.sizing;
+  return {
+    kellyMultiplier: config.strategy.sizing.kellyMultiplier,
+    maxStakePct: config.minor.maxStakePct,
+    maxStakeUsd: config.minor.maxStakeUsd,
+    minStakeUsd: config.minor.minStakeUsd,
+  };
+}
+
+export function strategyRiskLimits(config: AppConfig, s: StrategyId): RiskLimits {
+  return { ...config.risk, startingBankroll: strategyBankroll(config, s) };
+}
 
 export interface VenueApi {
   venue: Venue;
@@ -51,6 +75,10 @@ export function isEnabled(config: AppConfig, s: StrategyId): boolean {
     pm_maker: config.strategies.pmMaker,
     kalshi_taker: config.strategies.kalshiTaker,
     kalshi_maker: config.strategies.kalshiMaker,
+    minor_pm_taker: config.minor.pmTaker,
+    minor_pm_maker: config.minor.pmMaker,
+    minor_kalshi_taker: config.minor.kalshiTaker,
+    minor_kalshi_maker: config.minor.kalshiMaker,
   };
   return flags[s];
 }
@@ -82,6 +110,7 @@ export async function strategyRisk(ctx: StrategyContext, strategy: StrategyId): 
     ctx.store.listStrategyTrades({ strategy }),
     strategy.endsWith('_maker') ? ctx.store.listMakerOrders({ status: 'open', strategy }) : Promise.resolve([]),
   ]);
+  const minor = isMinorStrategy(strategy);
   const resting: TradeLike[] = orders.map((o) => ({
     eventId: o.eventId,
     cost: o.sizeShares * (o.limitPrice + o.feePerShare),
@@ -89,9 +118,10 @@ export async function strategyRisk(ctx: StrategyContext, strategy: StrategyId): 
     createdAt: o.placedAt,
     settledAt: null,
     pnl: null,
+    ...(minor ? { countTowardDailyCap: false } : {}),
   }));
   const reserved = resting.reduce((s, t) => s + t.cost, 0);
-  return buildRiskState(cash - reserved, [...trades, ...resting], ctx.config.strategies.startingBankroll, ctx.now());
+  return buildRiskState(cash - reserved, [...trades, ...resting], strategyBankroll(ctx.config, strategy), ctx.now());
 }
 
 export function topOfBook(book: OrderBook): { bestBid: number | null; bestAsk: number | null } {
