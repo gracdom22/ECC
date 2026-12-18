@@ -9,6 +9,9 @@ import type { OddsBudgetReport, Scanner } from './scanner.js';
 import { isEnabled, isMinorStrategy, MINOR_STRATEGIES, STRATEGIES } from './strategies/common.js';
 import type { AnyStrategyId, MakerOrderRecord, StrategyStore } from './store/strategyTypes.js';
 import type { SignalRecord, Store, TradeRecord } from './store/types.js';
+import { buildWeatherState, renderWeatherSection, type WeatherDashboardState } from './weather/dashboard.js';
+import type { WeatherRunner } from './weather/runner.js';
+import type { WeatherStore } from './weather/store.js';
 
 export function escapeHtml(s: unknown): string {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -51,11 +54,20 @@ export interface DashboardState {
   /** Results per strategy and market type / league, across every bet (not just the latest 100). */
   byMarketType: BreakdownRow[];
   byLeague: BreakdownRow[];
+  /** Isolated daily highest-temperature paper-trading experiment ($5,000 bankroll, $0/mo free data). */
+  weather: WeatherDashboardState;
 }
 
 const legacyBet = (t: TradeRecord, leagues: ReadonlyMap<string, string>): BetLike => ({ ...t, strategy: 'pm_taker', marketType: 'moneyline', league: leagues.get(t.id) ?? null });
 
-export async function buildState(store: Store, scanner: Scanner, config: AppConfig, strategyStore?: StrategyStore): Promise<DashboardState> {
+export async function buildState(
+  store: Store,
+  scanner: Scanner,
+  config: AppConfig,
+  strategyStore?: StrategyStore,
+  weatherStore?: WeatherStore,
+  weatherRunner?: WeatherRunner,
+): Promise<DashboardState> {
   const [cash, trades, signals] = await Promise.all([store.getCash(), store.listTrades({ limit: 500 }), store.recentSignals(50)]);
   const openTrades = trades.filter((t) => t.status === 'open');
   const settledTrades = trades.filter((t) => t.status === 'settled');
@@ -129,6 +141,7 @@ export async function buildState(store: Store, scanner: Scanner, config: AppConf
     budget: b ? { ...b, monthlyBudget: config.odds.monthlyBudget, reserve: config.odds.reserve, refreshTiers: config.odds.refreshTiers } : null,
     byMarketType: breakdown([...legacyBets, ...extBets], 'marketType'),
     byLeague: breakdown([...legacyBets, ...extBets], 'league'),
+    weather: await buildWeatherState(config.weather, weatherStore, weatherRunner?.lastCounters ?? null),
   };
 }
 
@@ -261,6 +274,7 @@ ${budgetLine(s.budget)}
 <small>Cada estrategia tiene su propia banca virtual. CLV = probabilidad justa de Pinnacle al cierre / precio pagado - 1: si es positivo de forma sostenida, la ventaja es real.</small>
 <table><tr><th>Estrategia</th><th>Activa</th><th>Efectivo</th><th>En juego</th><th>Reservado en órdenes</th><th>Patrimonio</th><th>Ganadas / perdidas</th><th>Apostado (cerradas)</th><th>PnL</th><th>Rendimiento</th><th>CLV medio (n)</th></tr>${strategyRows(s.strategies.filter((r) => r.strategy === 'pm_taker' || !isMinorStrategy(r.strategy)))}</table>
 ${minorLeaguesSection(s.minorLeagues)}
+${renderWeatherSection(s.weather, escapeHtml)}
 <h2>Resultados por tipo de mercado</h2><small>Ganador = moneyline; hándicap = spread; total = más/menos puntos o goles.</small>
 <table>${BREAKDOWN_HEAD('Tipo de mercado')}${breakdownRows(s.byMarketType, (g) => MARKET_ES[g] ?? g)}</table>
 <h2>Resultados por liga</h2><table>${BREAKDOWN_HEAD('Liga')}${breakdownRows(s.byLeague, leagueName)}</table>
@@ -282,7 +296,15 @@ function authorized(req: IncomingMessage, password: string | undefined): boolean
   return given.length === expected.length && timingSafeEqual(given, expected);
 }
 
-export function startServer(config: AppConfig, store: Store, scanner: Scanner, logger: Logger, strategyStore?: StrategyStore): Server {
+export function startServer(
+  config: AppConfig,
+  store: Store,
+  scanner: Scanner,
+  logger: Logger,
+  strategyStore?: StrategyStore,
+  weatherStore?: WeatherStore,
+  weatherRunner?: WeatherRunner,
+): Server {
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     res.setHeader('x-content-type-options', 'nosniff');
@@ -301,9 +323,11 @@ export function startServer(config: AppConfig, store: Store, scanner: Scanner, l
     }
     try {
       if (url.pathname === '/api/state') {
-        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(await buildState(store, scanner, config, strategyStore)));
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(await buildState(store, scanner, config, strategyStore, weatherStore, weatherRunner)));
       } else if (url.pathname === '/') {
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(renderDashboard(await buildState(store, scanner, config, strategyStore)));
+        res
+          .writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+          .end(renderDashboard(await buildState(store, scanner, config, strategyStore, weatherStore, weatherRunner)));
       } else {
         res.writeHead(404).end();
       }

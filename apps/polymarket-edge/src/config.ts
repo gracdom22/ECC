@@ -3,6 +3,9 @@ import { parseRefreshTiers, type RefreshTier } from './budget.js';
 import { DEFAULT_MINOR_LEAGUE_KEYS, resolveExtraLeagues, resolveLeagues, resolveMinorLeagues, type League } from './leagues.js';
 import type { StrategyConfig } from './engine/signals.js';
 import type { RiskLimits } from './engine/risk.js';
+import { INCLUDED_WEATHER_STATION_KEYS } from './weather/calibrationData.js';
+import type { WeatherConfig } from './weather/runner.js';
+import { resolveWeatherStations } from './weather/stations.js';
 
 const bool = z
   .string()
@@ -75,6 +78,30 @@ const EnvSchema = z.object({
   STRATEGY_MINOR_KALSHI_TAKER_ENABLED: bool,
   STRATEGY_MINOR_KALSHI_MAKER_ENABLED: bool,
 
+  WEATHER_ENABLED: bool,
+  WEATHER_STATIONS: z.string().default(INCLUDED_WEATHER_STATION_KEYS.join(',')),
+  WEATHER_BANKROLL_START: num(5000, 1, 1_000_000),
+  WEATHER_KELLY_FRACTION: num(0.25, 0, 1),
+  WEATHER_MAX_STAKE_PCT: num(0.015, 0, 0.5),
+  WEATHER_MAX_STAKE_USD: num(60, 1, 1_000_000),
+  WEATHER_MIN_STAKE_USD: num(10, 1, 1_000_000),
+  WEATHER_MAX_CITY_DAY_EXPOSURE_USD: num(75, 1, 1_000_000),
+  WEATHER_MAX_REGIONAL_EXPOSURE_USD: num(150, 1, 1_000_000),
+  WEATHER_MAX_OPEN_EXPOSURE_PCT: num(0.25, 0, 1),
+  WEATHER_MAX_DAILY_LOSS_PCT: num(0.05, 0, 1),
+  WEATHER_MAX_DRAWDOWN_PCT: num(0.3, 0, 1),
+  WEATHER_MAX_SLIPPAGE: num(0.01, 0, 0.1),
+  WEATHER_MIN_EDGE: num(0.045, 0, 1),
+  WEATHER_MAX_EDGE: num(0.25, 0, 1),
+  WEATHER_MAX_SPREAD: num(0.08, 0, 1),
+  WEATHER_MAKER_MAX_BELOW_BID: num(0.02, 0, 1),
+  WEATHER_MIN_LEAD_HOURS: num(18, 0, 168),
+  WEATHER_MAX_LEAD_HOURS: num(36, 1, 168),
+  WEATHER_MAKER_CANCEL_LEAD_HOURS: num(4, 0, 72),
+  WEATHER_SCAN_INTERVAL_MIN: num(30, 1, 1440),
+  STRATEGY_WEATHER_PM_TAKER_ENABLED: bool,
+  STRATEGY_WEATHER_PM_MAKER_ENABLED: bool,
+
   DASHBOARD_PASSWORD: optionalSecret,
 });
 
@@ -131,6 +158,8 @@ export interface AppConfig {
     kalshiTaker: boolean;
     kalshiMaker: boolean;
   };
+  /** Isolated daily highest-temperature paper-trading experiment ($5,000 virtual bankroll, $0/mo free data). */
+  weather: WeatherConfig;
   dashboardPassword?: string;
 }
 
@@ -147,6 +176,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const minorLeagues = minorEnabled
     ? resolveMinorLeagues(e.MINOR_LEAGUES.split(',').filter((s) => s.trim())).filter((x) => !leagues.some((l) => l.key === x.key) && !extraLeagues.some((l) => l.key === x.key))
     : [];
+  const weatherEnabled = e.WEATHER_ENABLED ?? false;
+  const calibratedStationSet = new Set(INCLUDED_WEATHER_STATION_KEYS);
+  const weatherStations = resolveWeatherStations(
+    e.WEATHER_STATIONS.split(',').filter((s) => s.trim()),
+    calibratedStationSet,
+  );
   return {
     port: e.PORT,
     leagues,
@@ -212,6 +247,32 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       pmMaker: minorEnabled && (e.STRATEGY_MINOR_PM_MAKER_ENABLED ?? true),
       kalshiTaker: minorEnabled && (e.STRATEGY_MINOR_KALSHI_TAKER_ENABLED ?? true),
       kalshiMaker: minorEnabled && (e.STRATEGY_MINOR_KALSHI_MAKER_ENABLED ?? true),
+    },
+    weather: {
+      enabled: weatherEnabled,
+      stations: weatherStations,
+      startingBankroll: e.WEATHER_BANKROLL_START,
+      kellyFraction: e.WEATHER_KELLY_FRACTION,
+      maxStakePct: e.WEATHER_MAX_STAKE_PCT,
+      maxStakeUsd: e.WEATHER_MAX_STAKE_USD,
+      minStakeUsd: e.WEATHER_MIN_STAKE_USD,
+      maxCityDayExposureUsd: e.WEATHER_MAX_CITY_DAY_EXPOSURE_USD,
+      maxRegionalExposureUsd: e.WEATHER_MAX_REGIONAL_EXPOSURE_USD,
+      maxOpenExposurePct: e.WEATHER_MAX_OPEN_EXPOSURE_PCT,
+      maxDailyLossPct: e.WEATHER_MAX_DAILY_LOSS_PCT,
+      maxDrawdownPct: e.WEATHER_MAX_DRAWDOWN_PCT,
+      maxSlippage: e.WEATHER_MAX_SLIPPAGE,
+      minEdge: e.WEATHER_MIN_EDGE,
+      maxEdge: e.WEATHER_MAX_EDGE,
+      maxSpread: e.WEATHER_MAX_SPREAD,
+      makerMaxBelowBid: e.WEATHER_MAKER_MAX_BELOW_BID,
+      minLeadHours: e.WEATHER_MIN_LEAD_HOURS,
+      maxLeadHours: e.WEATHER_MAX_LEAD_HOURS,
+      makerCancelLeadHours: e.WEATHER_MAKER_CANCEL_LEAD_HOURS,
+      scanIntervalMin: e.WEATHER_SCAN_INTERVAL_MIN,
+      paperTradingEnabled: e.PAPER_TRADING_ENABLED ?? true,
+      takerEnabled: weatherEnabled && (e.STRATEGY_WEATHER_PM_TAKER_ENABLED ?? true),
+      makerEnabled: weatherEnabled && (e.STRATEGY_WEATHER_PM_MAKER_ENABLED ?? true),
     },
     dashboardPassword: e.DASHBOARD_PASSWORD,
   };
