@@ -14,7 +14,8 @@
     "once": "tsx src/index.ts --once",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "test:coverage": "vitest run --coverage"
+    "test:coverage": "vitest run --coverage",
+    "weather:calibrate": "tsx scripts/calibrate-weather.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.58.0",

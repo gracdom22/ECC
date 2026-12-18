@@ -18,6 +18,8 @@ export default defineConfig({
         'src/clients/polyTrades.ts',
         'src/store/supabase.ts',
         'src/store/supabaseStrategies.ts',
+        'src/weather/clients.ts',
+        'src/weather/supabaseStore.ts',
       ],
       thresholds: { lines: 80, functions: 80, branches: 75, statements: 80 },
     },
