@@ -53,7 +53,7 @@ export function kalshiVenue(opts: { now: () => Date; lookaheadHours: number }): 
         const game = parseKalshiEvent(e, milestone, fees, league);
         if (!game) continue;
         const start = Date.parse(game.startTime);
-        if (start >= now - 6 * 3600_000 && start <= now + opts.lookaheadHours * 3600_000) out.push(game);
+        if (start > now && start <= now + opts.lookaheadHours * 3600_000) out.push(game);
       }
       if (!withLines || out.length === 0) return out;
       const lineEvents: Array<{ market: LineMarket; events: KalshiEvent[]; fees: ReturnType<typeof kalshiFees> }> = [];
